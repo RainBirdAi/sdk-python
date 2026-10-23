@@ -57,7 +57,9 @@ path = "src/rainbird_ai/_version.py"
 packages = ["src/rainbird_ai"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/rainbird_ai", "tests", "README.md", "LICENSE", "CHANGELOG.md", "AGENTS.md"]
+# Patterns follow .gitignore rules: the leading "/" anchors each one to the project root, so
+# "README.md" does not also match examples/README.md.
+include = ["/src/rainbird_ai", "/tests", "/README.md", "/LICENSE", "/CHANGELOG.md", "/AGENTS.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -7,6 +7,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The source distribution no longer contains a stray `examples/README.md` describing example
+  scripts that are not included.
+
 ## [0.6.0] - 2026-10-27
 
 ### Added
