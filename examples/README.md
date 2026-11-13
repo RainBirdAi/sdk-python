@@ -19,6 +19,7 @@ python examples/async_query.py speaks Tom Ana
 python examples/natural_language.py "Which language does Tom speak? He lives in Germany"
 python examples/create_map_from_raelog.py "My map"
 python examples/run_map_tests.py Tom speaks German
+python examples/publish_map.py map.raelog "Release 12"
 ```
 
 | Script | Shows |
@@ -32,7 +33,9 @@ python examples/run_map_tests.py Tom speaks German
 | `natural_language.py` | `/nl/interact` loop handling question, result and error replies, then `/nl/explain` for the first result's fact id. |
 | `create_map_from_raelog.py` | Undocumented endpoints: `create_map()` from a Raelog string, `get_map_source()`, and `KnowledgeMapError` handling. |
 | `run_map_tests.py` | Undocumented endpoints, as a CI-style check: `validate_raelog()` on the map's source (skipped on a 404 from an older self-hosted engine without `/validate`), `create_tests()` when `get_tests()` finds none (note the `cf` certainty key and the expect/then offset), then `run_tests()` on the draft, printing failures and exiting 1 unless `run.all_passed`. |
+| `publish_map.py` | Undocumented endpoints, as a CI-style publish: `validate_raelog()`, `update_draft()` (`MapCompileError` handling), `run_tests()` when the map has tests, then `create_version()` and `set_live()`; exits 1 at the first failure so nothing goes live untested or broken. **It changes the map.** |
 
 The scripts call the live Rainbird API and create real sessions (`create_map_from_raelog.py`
-also creates a real knowledge map, and `run_map_tests.py` a test suite on your map when it has
-none, which can only be changed in Studio afterwards).
+also creates a real knowledge map, `run_map_tests.py` a test suite on your map when it has
+none, which can only be changed in Studio afterwards, and `publish_map.py` replaces the draft and
+publishes a new live version).

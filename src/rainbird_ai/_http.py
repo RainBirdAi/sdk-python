@@ -15,7 +15,7 @@ import random
 import re
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from email.utils import parsedate_to_datetime
 from typing import Any, Generic, TypeVar
 from urllib.parse import quote
@@ -28,6 +28,7 @@ from .errors import (
     AuthenticationError,
     BadRequestError,
     ConflictError,
+    MapCompileError,
     NotFoundError,
     PermissionDeniedError,
     RainbirdAPIError,
@@ -143,7 +144,13 @@ def is_retryable_transport_error(exc: httpx.HTTPError) -> bool:
 
 @dataclass(frozen=True)
 class Request(Generic[T]):
-    """A fully described API call plus how to turn its response into ``T``."""
+    """A fully described API call plus how to turn its response into ``T``.
+
+    ``timeout`` is this endpoint's default HTTP timeout (for example the 5 minutes the server
+    allows for compiling a large map). It applies only to the SDK's own ``httpx`` client and
+    only when the caller did not pass ``timeout=``; an explicit client timeout, or the timeout
+    of a caller-supplied ``http_client``, always wins.
+    """
 
     method: str
     path: str
@@ -152,18 +159,11 @@ class Request(Generic[T]):
     json: Any = None
     headers: Mapping[str, str] = field(default_factory=dict)
     accept: str = "application/json"
+    timeout: float | Unset | None = UNSET
 
     def with_headers(self, extra: Mapping[str, str]) -> Request[T]:
         """Copy of this request with ``extra`` headers merged in (case-insensitively)."""
-        return Request(
-            method=self.method,
-            path=self.path,
-            parse=self.parse,
-            params=self.params,
-            json=self.json,
-            headers=merge_headers(self.headers, extra),
-            accept=self.accept,
-        )
+        return replace(self, headers=merge_headers(self.headers, extra))
 
 
 def normalize_base_url(value: Any, env: Mapping[str, str] | None = None) -> str:
@@ -503,6 +503,10 @@ def error_for_response(response: httpx.Response) -> RainbirdAPIError:
         "retry_after": parse_retry_after(response),
     }
     if status == 400:
+        if isinstance(body, dict) and body.get("valid") is False:
+            # PUT /maps/{kmID}/draft and POST /maps/{kmID}/versions report a compile failure
+            # with the /validate body: {"valid": false, "errors": [...], "warnings": [...]}.
+            return MapCompileError(f"Raelog does not compile: {message}", **kwargs)
         return BadRequestError(message, **kwargs)
     if status == 401:
         return AuthenticationError(message, **kwargs)
@@ -578,8 +582,11 @@ class _BaseTransport:
             "json": request.json,
             "headers": headers,
         }
-        if self.config.timeout_explicit and not self._owns_client:
-            kwargs["timeout"] = self.config.timeout
+        if self.config.timeout_explicit:
+            if not self._owns_client:
+                kwargs["timeout"] = self.config.timeout
+        elif self._owns_client and not isinstance(request.timeout, Unset):
+            kwargs["timeout"] = request.timeout
         return kwargs
 
 
