@@ -27,7 +27,7 @@ python examples/run_map_tests.py Tom speaks German
 | `decide.py` | One-shot `rb.decide()`: inject facts, query, print the flat `Decision` (`status`, `decision`, `certainty`, `session_id`, `fact_id`, `evidence_url`) and continue on `decision.session` if the engine asks a question. |
 | `automated_answerer.py` | `session.run()` with an answerer that picks from `question.options`, returns `SKIP` when allowed and `True` for yes/no questions; marks where an LLM call would go. |
 | `async_query.py` | `AsyncRainbird` under `asyncio.run()`: a manual awaited loop, then several sessions in parallel with `asyncio.gather`. |
-| `evidence_tree.py` | Query, then `session.evidence_tree()` for the best result printed as a nested tree in the layout of `rainbird evidence --tree` (fetched conditions become child nodes, the rest `- ...` lines) plus the Studio `evidence_url()`. |
+| `evidence_tree.py` | Query, then `session.evidence_tree()` for the best result printed as a nested tree in the layout of `rainbird evidence --tree` (fetched conditions become child nodes, the rest `- ...` lines) plus the Evidence Tree link from `evidence_url()`. |
 | `inject_and_query.py` | Inject a list of `Fact` objects (batched automatically; note on accepted object types such as `date`), list the session's facts filtered by relationship, then query. |
 | `natural_language.py` | `/nl/interact` loop handling question, result and error replies, then `/nl/explain` for the first result's fact id. |
 | `create_map_from_raelog.py` | Undocumented endpoints: `create_map()` from a Raelog string, `get_map_source()`, and `KnowledgeMapError` handling. |

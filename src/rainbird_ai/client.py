@@ -27,7 +27,7 @@ import httpx
 
 from . import _ops
 from ._answers import SKIP, build_answers, build_skip, normalize_answers, normalize_facts
-from ._compat import renamed_argument, warn_renamed
+from ._compat import V1_EVIDENCE_WARNING, renamed_argument, warn_deprecated, warn_renamed
 from ._http import (
     ENV_KM_ID,
     UNSET,
@@ -67,6 +67,7 @@ from .models import (
     TestSuite,
     TestSuiteCreated,
     ValidationResult,
+    _evidence_link,
     studio_url_for,
 )
 
@@ -297,10 +298,35 @@ class Rainbird:
         result: Evidence = self._send(_ops.evidence(fact_id, session_id, key))
         return result
 
-    def evidence_url(self, session_id: str, fact_id: str, *, studio_url: str | None = None) -> str:
-        """Link to the Evidence Tree UI in Rainbird Studio for a fact."""
-        studio = (studio_url or self.studio_url).rstrip("/")
-        return f"{studio}/evidence?id={fact_id}&api={self.config.base_url}&sid={session_id}"
+    def evidence_url(
+        self,
+        session_id: str,
+        fact_id: str,
+        *,
+        viewer_url: str | None = None,
+        studio_url: str | None = None,
+    ) -> str:
+        """Link to the Evidence Tree for a fact; builds a URL and sends no request.
+
+        The link opens the Evidence Tree v2 viewer,
+        ``https://evidence.raelog.ai/?id={factID}&api={base_url}&sid={sessionID}``
+        (:data:`~rainbird_ai.EVIDENCE_VIEWER_URL`), which loads the evidence from this client's
+        API host in the browser and works with every host. ``viewer_url`` points the link at
+        another copy of the viewer. The values are URL-encoded. Opening it needs the evidence
+        key unless link sharing is enabled for the map (Studio: Publish > API Management).
+
+        ``studio_url`` is deprecated: it builds the link to the retiring v1 viewer in Studio,
+        ``{studio_url}/evidence?id=...``, and emits a :class:`DeprecationWarning`.
+        """
+        if studio_url and not viewer_url:  # both: _evidence_link raises instead
+            warn_deprecated(V1_EVIDENCE_WARNING)
+        return _evidence_link(
+            self.config.base_url,
+            session_id,
+            fact_id,
+            viewer_url=viewer_url,
+            studio_url=studio_url,
+        )
 
     # -- knowledge maps (undocumented endpoints) ---------------------------------------
 
@@ -706,9 +732,23 @@ class Session:
                 (child, depth + 1) for child in node.child_fact_ids if child not in seen
             )
 
-    def evidence_url(self, fact_id: str, *, studio_url: str | None = None) -> str:
-        """Link to the Evidence Tree UI in Rainbird Studio for ``fact_id``."""
-        return self.client.evidence_url(self.id, fact_id, studio_url=studio_url)
+    def evidence_url(
+        self, fact_id: str, *, viewer_url: str | None = None, studio_url: str | None = None
+    ) -> str:
+        """Evidence Tree link for ``fact_id`` in this session (no request is made).
+
+        See :meth:`Rainbird.evidence_url`; the deprecated ``studio_url`` builds the retiring v1
+        link and emits a :class:`DeprecationWarning`.
+        """
+        if studio_url and not viewer_url:  # both: _evidence_link raises instead
+            warn_deprecated(V1_EVIDENCE_WARNING)
+        return _evidence_link(
+            self.client.config.base_url,
+            self.id,
+            fact_id,
+            viewer_url=viewer_url,
+            studio_url=studio_url,
+        )
 
     @overload
     def interactions(

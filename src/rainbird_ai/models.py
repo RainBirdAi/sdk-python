@@ -22,11 +22,13 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
+from urllib.parse import quote
 
 from ._compat import renamed_argument, warn_renamed
-from .errors import NaturalLanguageError, UnexpectedResponseError
+from .errors import NaturalLanguageError, RainbirdConfigurationError, UnexpectedResponseError
 
 __all__ = [
+    "EVIDENCE_VIEWER_URL",
     "Answer",
     "Concept",
     "Condition",
@@ -210,6 +212,41 @@ def studio_url_for(api_url: str) -> str:
     if host.startswith("api."):
         return f"{scheme}://app.{host[len('api.') :]}"
     return url
+
+
+EVIDENCE_VIEWER_URL = "https://evidence.raelog.ai"
+"""The Evidence Tree (v2) viewer that ``evidence_url()`` links to by default.
+
+It is a static page: the browser loads the evidence from the API host named in the link, so it
+works for every Rainbird host.
+"""
+
+
+def _evidence_link(
+    api_url: str,
+    session_id: str,
+    fact_id: str,
+    *,
+    viewer_url: str | None = None,
+    studio_url: str | None = None,
+) -> str:
+    """Link to the evidence for ``fact_id`` in ``session_id``, which ran on ``api_url``.
+
+    The default is the Evidence Tree v2 viewer (``{viewer}/?id=...&api=...&sid=...``, viewer
+    :data:`EVIDENCE_VIEWER_URL` unless ``viewer_url`` is given). A non-empty ``studio_url`` builds
+    the retiring v1 link in Studio instead (``{studio}/evidence?id=...``); the public
+    ``evidence_url()`` methods warn about that. Each value is URL-encoded, keeping ``:`` and ``/``
+    readable, so a fact ID or URL can never add or change query parameters.
+    """
+    if viewer_url and studio_url:
+        raise RainbirdConfigurationError("pass viewer_url or the deprecated studio_url, not both")
+    query = "&".join(
+        f"{key}={quote(str(value), safe=':/')}"
+        for key, value in (("id", fact_id), ("api", api_url), ("sid", session_id))
+    )
+    if studio_url:
+        return f"{studio_url.rstrip('/')}/evidence?{query}"
+    return f"{(viewer_url or EVIDENCE_VIEWER_URL).rstrip('/')}/?{query}"
 
 
 class QuestionForm(str, enum.Enum):
@@ -1615,7 +1652,7 @@ class Decision:
     ``raw`` its JSON, so nothing the API returned is lost. ``session`` is the
     :class:`~rainbird_ai.Session` (or ``AsyncSession``) used, with the pending question already
     tracked, so ``decision.session.answer(value)`` continues a ``QUESTION`` decision.
-    ``evidence`` is filled only when evidence was requested; ``evidence_url`` is the Studio
+    ``evidence`` is filled only when evidence was requested; ``evidence_url`` is the Evidence Tree
     link for ``fact_id`` and costs no request.
     """
 

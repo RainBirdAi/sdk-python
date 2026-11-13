@@ -141,7 +141,7 @@ synchronous; `iter_evidence_tree()` returns an `AsyncIterator` (`async for`).
 - `decide(relationship, *, km_id=None, subject=None, object=None, facts=None, answerer=None, max_questions=100, evidence="none", evidence_depth=None, evidence_key=None, use_draft=None, version=None, context_id=None) -> Decision` - one-shot: `start()` (+ `inject(facts)` when given) + `query()`; with `answerer` the questions are answered via `run()`. `evidence="root"|"tree"` also fetches the best result's evidence (needs the evidence key; one request per node). Never raises for a question or an empty result: read `Decision.status` (section 9b).
 - `version() -> str` - `GET /version`, engine semver such as `"4.89.0"`. Needs a configured client (so an API key); the endpoint itself is public, use module-level `engine_version()` when you have no key.
 - `evidence(session_id, fact_id, *, evidence_key=None) -> Evidence` - session-independent evidence lookup.
-- `evidence_url(session_id, fact_id, *, studio_url=None) -> str` - `{studio}/evidence?id={factID}&api={base_url}&sid={sid}` link to the Studio evidence UI.
+- `evidence_url(session_id, fact_id, *, viewer_url=None, studio_url=None) -> str` - no request; `https://evidence.raelog.ai/?id={factID}&api={base_url}&sid={sid}` (Evidence Tree v2 viewer, `EVIDENCE_VIEWER_URL`; values URL-encoded; `viewer_url` replaces the viewer). `studio_url` is deprecated: it builds the retiring v1 link `{studio}/evidence?...` and emits `DeprecationWarning`; passing both raises `RainbirdConfigurationError`.
 - `get_map_source(km_id) -> KnowledgeMapSource` - UNDOCUMENTED `GET /analysis/file/{kmID}` (section 12).
 - `create_map(name, raelog, description=None) -> CreateMapResult` - UNDOCUMENTED `POST /maps` (section 12). The deprecated `rblang=` keyword still works (`DeprecationWarning`).
 - `create_tests(km_id, tests) -> TestSuiteCreated`, `get_tests(km_id) -> TestSuite` - UNDOCUMENTED `POST|GET /maps/{kmID}/tests` (section 12).
@@ -166,7 +166,7 @@ after a successful `query/respond/answer/skip/undo`.
 - `run(relationship, *, subject=None, object=None, answerer, max_questions=100) -> ResultResponse` - query, then loop calling `answerer(question)` until a result (section 9). Raises `RainbirdError` after `max_questions` questions.
 - `evidence(fact_id, *, evidence_key=None) -> Evidence` - one node.
 - `evidence_tree(fact_id, *, max_depth=None, evidence_key=None) -> list[Evidence]` - breadth-first walk over `child_fact_ids`, root first, each node fetched once (one GET per node). `iter_evidence_tree(...) -> Iterator[Evidence]` is the lazy form.
-- `evidence_url(fact_id, *, studio_url=None) -> str`.
+- `evidence_url(fact_id, *, viewer_url=None, studio_url=None) -> str` (same rules as `Rainbird.evidence_url`).
 - `interactions(*, format="json", interaction_key=None) -> list[InteractionEvent] | str` - `GET /analysis/interactions/{sid}`; overloaded so `format="json"` (default) is typed `list[InteractionEvent]` and `format="csv"` is typed `str` (raw CSV text). Logging must be enabled per map version in Studio before the session starts. A 200 body that is neither a list, an envelope with a list under `values`/`events`/`interactions`, nor a single event object (`event` key) raises `UnexpectedResponseError` carrying any error text found (a secured log may come back as 200 `{"err": [...]}`).
 - `knowledge_map() -> KnowledgeMapVersion` - `GET /analysis/session/{sid}?filter=version`.
 - `facts(*, relationships: str | Iterable[str] | None = None) -> SessionFacts` - `GET /analysis/session/{sid}?filter=facts[&relationships=a,b]`; a single `str` is sent as-is (`relationships="speaks"` -> `relationships=speaks`), an iterable is comma-joined.
@@ -177,7 +177,7 @@ after a successful `query/respond/answer/skip/undo`.
 
 `SKIP` (sentinel, falsy), `build_answers(question, value, *, certainty=100, strict=True) -> list[Answer]`,
 `build_skip(question, *, strict=True) -> list[Answer]`, `parse_query_response(dict) -> QueryResponse`,
-`studio_url_for(api_url) -> str`, `RetryPolicy`, `NO_RETRY`, `DEFAULT_BASE_URL`, `__version__`,
+`studio_url_for(api_url) -> str`, `RetryPolicy`, `NO_RETRY`, `DEFAULT_BASE_URL`, `EVIDENCE_VIEWER_URL`, `__version__`,
 type aliases `Answerer = Callable[[Question], Any]` and `AsyncAnswerer` (also in `rainbird_ai.aio`).
 
 - `engine_version(base_url=None, *, engine=None, timeout=UNSET, http_client=None) -> str` -
@@ -344,7 +344,7 @@ if best and best.fact_id:
         for cond in ev.rule.conditions:     # Condition (has .fact_id) | ExpressionCondition (.text, .was_met)
             ...
     tree = session.evidence_tree(best.fact_id, max_depth=3)   # list[Evidence], root first
-    url = session.evidence_url(best.fact_id)                  # Studio evidence-tree link
+    url = session.evidence_url(best.fact_id)                  # Evidence Tree (v2) link
     text = session.explain(best.fact_id, language="en").explanation   # beta, LLM generated
 ```
 

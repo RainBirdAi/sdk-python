@@ -1,4 +1,4 @@
-"""Backwards compatibility for renamed public names (no I/O).
+"""Backwards compatibility for renamed and deprecated public names (no I/O).
 
 RBLang was renamed Raelog, so the SDK's Python names followed (``validate_raelog()``,
 ``create_map(name, raelog)``, ``KnowledgeMapSource.raelog``). The API itself still sends and
@@ -28,6 +28,18 @@ def warn_renamed(old: str, new: str, *, stacklevel: int = 3) -> None:
         DeprecationWarning,
         stacklevel=stacklevel,
     )
+
+
+V1_EVIDENCE_WARNING = (
+    "studio_url= is deprecated: it links to the Evidence Tree v1 viewer in Studio, which is being "
+    "retired. Leave it out to link to the v2 viewer (https://evidence.raelog.ai), or pass "
+    "viewer_url= to use another one. It still works and will be removed in a future major release."
+)
+
+
+def warn_deprecated(message: str, *, stacklevel: int = 3) -> None:
+    """Emit a :class:`DeprecationWarning`; ``stacklevel`` works as in :func:`warn_renamed`."""
+    warnings.warn(message, DeprecationWarning, stacklevel=stacklevel)
 
 
 def renamed_argument(new_value: T | None, old_value: T | None, *, new: str, old: str) -> T | None:

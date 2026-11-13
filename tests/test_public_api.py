@@ -757,7 +757,7 @@ class TestExportedTypesOnTheWire:
             assert rb.base_url == "https://enterprise-api.rainbird.ai"
             assert rb.studio_url == "https://enterprise.rainbird.ai"
             assert rb.evidence_url("SID", "WA:RF:1") == (
-                "https://enterprise.rainbird.ai/evidence?id=WA:RF:1"
+                "https://evidence.raelog.ai/?id=WA:RF:1"
                 "&api=https://enterprise-api.rainbird.ai&sid=SID"
             )
         finally:

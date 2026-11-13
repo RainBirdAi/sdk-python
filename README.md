@@ -179,7 +179,7 @@ d.session_id      # the session it created
 d.fact_id         # fact ID of the best result, for evidence()/explain()
 d.results         # every ResultItem, not just the best
 d.evidence        # [Evidence] root node (evidence="root") or whole tree (evidence="tree"); [] by default
-d.evidence_url    # Studio link for fact_id (no request needed)
+d.evidence_url    # Evidence Tree link for fact_id (no request needed)
 d.question        # the Question when status is QUESTION, else None
 d.to_dict()       # flat JSON-serialisable dict of all of the above
 ```
@@ -245,12 +245,17 @@ tree = session.evidence_tree(fact_id, max_depth=2, evidence_key="...")  # breadt
 for node in session.iter_evidence_tree(fact_id):  # lazy variant, one request per node
     ...
 session.evidence_url(fact_id)
-# https://app.rainbird.ai/evidence?id=<factID>&api=https://api.rainbird.ai&sid=<sessionID>
+# https://evidence.raelog.ai/?id=<factID>&api=https://api.rainbird.ai&sid=<sessionID>
 ```
 
-The Studio host for `evidence_url()` is derived from `base_url` (`api.` becomes `app.`,
-`acme-api.rainbird.ai` becomes `acme.rainbird.ai`); override it with `studio_url=`. For sessions you
-did not start here use `rb.evidence(session_id, fact_id)` and `rb.evidence_url(session_id, fact_id)`.
+`evidence_url()` builds a link to the Evidence Tree v2 viewer (`rainbird_ai.EVIDENCE_VIEWER_URL`,
+`https://evidence.raelog.ai`) and sends no request. The viewer loads the evidence from the API host
+named in the link (your `base_url`), so the same viewer works for Community, Enterprise and private
+hosts; opening it needs the evidence key unless link sharing is on for the map. The values are
+URL-encoded. Pass `viewer_url=` to point at another copy of the viewer. The old `studio_url=`
+argument still builds the link to the Evidence Tree v1 viewer in Studio, which is being retired, and
+emits a `DeprecationWarning`. For sessions you did not start here use `rb.evidence(session_id,
+fact_id)` and `rb.evidence_url(session_id, fact_id)`.
 
 ## Analysis
 
@@ -628,7 +633,7 @@ rainbird query -r speaks -s Tom --fact Tom "lives in" Germany --answers German -
 rainbird query -r speaks -s Tom --answers "?" "theft,water damage" German@80 --no-input
 rainbird decide -r speaks -s Tom --fact Tom "lives in" Germany --evidence root --json   # one-shot Decision
 rainbird inject --session SID --fact Tom "lives in" Germany --fact Ana "lives in" France 80
-rainbird evidence --session SID --fact-id WA:RF:... --tree --url   # nested tree + Studio link
+rainbird evidence --session SID --fact-id WA:RF:... --tree --url   # nested tree + evidence link
 rainbird interact "Tom lives in Germany. What does Tom speak?"
 rainbird interactions --session SID --format csv
 rainbird map get KM_ID --out map.raelog                       # undocumented endpoint

@@ -7,7 +7,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `EVIDENCE_VIEWER_URL` (`https://evidence.raelog.ai`), the Evidence Tree v2 viewer, and a
+  `viewer_url=` argument on every `evidence_url()` to point links at another copy of it.
+
 ### Changed
+
+- `evidence_url()` (on `Rainbird`, `Session` and the async clients) and `Decision.evidence_url`
+  now link to the Evidence Tree v2 viewer,
+  `https://evidence.raelog.ai/?id={factID}&api={base_url}&sid={sessionID}`, instead of the
+  Studio v1 viewer, which is being retired. The viewer loads the evidence from the API host in the
+  link, so it works for every host.
 
 - RBLang is now called Raelog, and the SDK's names follow it: `validate_raelog(raelog)` on
   `Rainbird` and `AsyncRainbird`, `create_map(name, raelog, description=None)` and
@@ -21,12 +32,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Deprecated
 
+- The `studio_url=` argument of `evidence_url()`. It still builds the v1 link
+  (`{studio_url}/evidence?...`) and emits a `DeprecationWarning`; passing it together with
+  `viewer_url=` raises `RainbirdConfigurationError`. `Rainbird.studio_url`,
+  `Environment.studio_url` and `studio_url_for()` are unchanged (Studio itself stays).
+
 - `validate_rblang()`, the `rblang=` keyword of `create_map()`, the `KnowledgeMapSource.rblang`
   attribute and the `rblang=` keyword of the `KnowledgeMapSource` constructor. They keep working,
   emit a `DeprecationWarning` that points at the calling line, and will be removed in a future
   major release. Passing both `raelog` and `rblang` raises `RainbirdConfigurationError`.
 
 ### Fixed
+
+- `evidence_url()` URL-encodes the fact ID, API URL and session ID, so a value containing `&`,
+  `#` or a space can no longer change or add query parameters. Typical links are unchanged
+  because `:` and `/` stay readable.
 
 - The docs no longer say `POST /validate` is undeployed: Community and Enterprise serve it
   (checked on engine 4.124.0). An older self-hosted engine still answers 404 (`NotFoundError`).

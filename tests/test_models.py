@@ -728,7 +728,7 @@ class TestEnvironment:
     def test_client_studio_url_and_evidence_link(self, client: Rainbird) -> None:
         assert client.studio_url == "https://fake.rainbird.ai"
         url = client.evidence_url("S1", "WA:RF:abc")
-        assert url == f"https://fake.rainbird.ai/evidence?id=WA:RF:abc&api={BASE_URL}&sid=S1"
+        assert url == f"https://evidence.raelog.ai/?id=WA:RF:abc&api={BASE_URL}&sid=S1"
 
 
 # --------------------------------------------------------------------------- QuestionForm / FactSource

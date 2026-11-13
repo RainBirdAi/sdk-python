@@ -1424,14 +1424,23 @@ class TestEvidence:
         assert [n.fact_id for n in eager] == [n.fact_id for n in lazy]
 
     async def test_evidence_url(self, session: AsyncSession, rb: AsyncRainbird) -> None:
-        expected = f"{STUDIO_URL}/evidence?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
+        expected = f"https://evidence.raelog.ai/?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
         assert session.evidence_url(ROOT_FACT) == expected
         assert rb.evidence_url(session.id, ROOT_FACT) == expected
         assert not inspect.iscoroutinefunction(AsyncSession.evidence_url)
         assert not inspect.iscoroutinefunction(AsyncRainbird.evidence_url)
 
-    async def test_evidence_url_custom_studio(self, session: AsyncSession) -> None:
-        url = session.evidence_url(ROOT_FACT, studio_url="https://acme.rainbird.ai/")
+    async def test_evidence_url_custom_viewer(self, session: AsyncSession) -> None:
+        url = session.evidence_url(ROOT_FACT, viewer_url="https://viewer.example.com/")
+        assert url == f"https://viewer.example.com/?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
+
+    async def test_evidence_url_custom_studio_is_deprecated(
+        self, session: AsyncSession, rb: AsyncRainbird
+    ) -> None:
+        with pytest.warns(DeprecationWarning, match="Evidence Tree v1") as record:
+            url = session.evidence_url(ROOT_FACT, studio_url="https://acme.rainbird.ai/")
+            rb.evidence_url(session.id, ROOT_FACT, studio_url="https://acme.rainbird.ai/")
+        assert [w.filename for w in record] == [__file__, __file__]
         assert (
             url
             == f"https://acme.rainbird.ai/evidence?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
@@ -2643,7 +2652,7 @@ class TestDecideAsync:
         assert decision.session.id == decision.session_id
         assert [r.path.rsplit("/", 1)[-1] for r in fake.requests] == [KM_ID, "inject", "query"]
         assert decision.evidence_url == (
-            f"{STUDIO_URL}/evidence?id={ROOT_FACT}&api={BASE_URL}&sid={decision.session_id}"
+            f"https://evidence.raelog.ai/?id={ROOT_FACT}&api={BASE_URL}&sid={decision.session_id}"
         )
 
     @pytest.mark.parametrize(

@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import enum
 import json
+import warnings
 from decimal import Decimal
 from typing import Any
 
@@ -1451,22 +1452,50 @@ class TestEvidenceTree:
 class TestEvidenceUrl:
     def test_session_evidence_url_format(self, session: Session) -> None:
         assert session.evidence_url(ROOT_FACT_ID) == (
-            f"https://fake.rainbird.ai/evidence?id={ROOT_FACT_ID}&api={BASE_URL}&sid={session.id}"
+            f"https://evidence.raelog.ai/?id={ROOT_FACT_ID}&api={BASE_URL}&sid={session.id}"
         )
 
     def test_client_evidence_url_format(self, client: Rainbird) -> None:
         assert client.evidence_url("S1", "F1") == (
-            f"https://fake.rainbird.ai/evidence?id=F1&api={BASE_URL}&sid=S1"
+            f"https://evidence.raelog.ai/?id=F1&api={BASE_URL}&sid=S1"
         )
 
-    def test_custom_studio_url_trailing_slash_stripped(self, session: Session) -> None:
-        url = session.evidence_url("F1", studio_url="https://studio.example.com/")
+    def test_default_viewer_is_the_exported_constant(self, client: Rainbird) -> None:
+        assert rainbird_ai.EVIDENCE_VIEWER_URL == "https://evidence.raelog.ai"
+        assert client.evidence_url("S", "F").startswith(rainbird_ai.EVIDENCE_VIEWER_URL + "/?")
+
+    def test_custom_viewer_url_trailing_slash_stripped(self, session: Session) -> None:
+        url = session.evidence_url("F1", viewer_url="https://viewer.example.com/tree/")
+        assert url == f"https://viewer.example.com/tree/?id=F1&api={BASE_URL}&sid={session.id}"
+
+    def test_values_are_url_encoded(self, client: Rainbird) -> None:
+        url = client.evidence_url("S 1", "WA:RF:a&sid=evil#x")
+        assert url == (
+            f"https://evidence.raelog.ai/?id=WA:RF:a%26sid%3Devil%23x&api={BASE_URL}&sid=S%201"
+        )
+
+    def test_custom_studio_url_is_deprecated_and_builds_the_v1_link(
+        self, session: Session, client: Rainbird
+    ) -> None:
+        with pytest.warns(DeprecationWarning, match="Evidence Tree v1") as record:
+            url = session.evidence_url("F1", studio_url="https://studio.example.com/")
+            client.evidence_url("S1", "F1", studio_url="https://studio.example.com")
+        assert [w.filename for w in record] == [__file__, __file__]
         assert url == f"https://studio.example.com/evidence?id=F1&api={BASE_URL}&sid={session.id}"
+
+    def test_empty_studio_url_means_not_given(self, client: Rainbird) -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert client.evidence_url("S", "F", studio_url="") == client.evidence_url("S", "F")
+
+    def test_viewer_and_studio_url_together_raise(self, client: Rainbird) -> None:
+        with pytest.raises(RainbirdConfigurationError, match="not both"):
+            client.evidence_url("S", "F", viewer_url="https://v", studio_url="https://s")
 
     def test_community_host(self, make_client) -> None:
         rb = make_client(base_url=Environment.COMMUNITY)
         assert rb.evidence_url("S", "F") == (
-            "https://app.rainbird.ai/evidence?id=F&api=https://api.rainbird.ai&sid=S"
+            "https://evidence.raelog.ai/?id=F&api=https://api.rainbird.ai&sid=S"
         )
 
 
@@ -2927,7 +2956,7 @@ class TestDecide:
         assert isinstance(decision.response, ResultResponse)
         assert decision.raw is decision.response.raw
         assert decision.evidence_url == (
-            f"https://fake.rainbird.ai/evidence?id={decision.fact_id}"
+            f"https://evidence.raelog.ai/?id={decision.fact_id}"
             f"&api={BASE_URL}&sid={decision.session_id}"
         )
         assert str(decision) == "German (75%)"
