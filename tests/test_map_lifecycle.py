@@ -86,8 +86,8 @@ class TestUpdateDraft:
         assert COMPILE_TIMEOUT > 300  # the server allows 5 minutes to compile
         assert _ops.update_draft(KM_ID, RBLANG).timeout == COMPILE_TIMEOUT
         assert _ops.validate_raelog(RBLANG).timeout == COMPILE_TIMEOUT
+        assert _ops.create_version(KM_ID).timeout == COMPILE_TIMEOUT  # it compiles the draft
         assert _ops.set_live(KM_ID, 1).timeout is UNSET
-        assert _ops.create_version(KM_ID).timeout is UNSET
         assert _ops.map_source(KM_ID).timeout is UNSET
 
 
@@ -136,6 +136,18 @@ class TestCreateVersion:
             client.create_version("some-version-uuid")
 
 
+class TestMapVersionModel:
+    def test_from_dict_without_a_version_raises_an_sdk_error(self) -> None:
+        with pytest.raises(UnexpectedResponseError, match="version number"):
+            MapVersion.from_dict({"uuid": "x"})
+        with pytest.raises(UnexpectedResponseError):
+            MapVersion.from_dict({"version": True})
+
+    def test_from_dict(self) -> None:
+        version = MapVersion.from_dict({"version": 3, "uuid": "u"}, km_id="km")
+        assert (version.km_id, version.version, version.km_version_id) == ("km", 3, "u")
+
+
 class TestSetLive:
     def test_makes_a_saved_version_live(self, client: Rainbird, fake: FakeRainbird) -> None:
         client.update_draft(KM_ID, NEW_RAELOG)
@@ -169,7 +181,15 @@ class TestSetLive:
 class TestGetMapSourceVersion:
     @pytest.mark.parametrize(
         ("version", "sent"),
-        [("auto", "auto"), (" Auto ", "auto"), ("draft", "draft"), ("DRAFT", "draft"), (0, "0")],
+        [
+            ("auto", "auto"),
+            (" Auto ", "auto"),
+            ("draft", "draft"),
+            ("DRAFT", "draft"),
+            (0, "0"),
+            ("0", "0"),
+            (" 00 ", "0"),  # a numeric string, e.g. from a config file
+        ],
     )
     def test_version_parameter(
         self, client: Rainbird, fake: FakeRainbird, version: int | str, sent: str
@@ -190,7 +210,7 @@ class TestGetMapSourceVersion:
         with pytest.raises(NotFoundError, match="Can't find Version"):
             client.get_map_source(KM_ID, version=2)
 
-    @pytest.mark.parametrize("bad", ["latest", "1", -1, True, 1.5])
+    @pytest.mark.parametrize("bad", ["latest", "-1", "\u00b2", "1.5", -1, True, 1.5])
     def test_bad_versions_are_refused_before_any_request(
         self, client: Rainbird, fake: FakeRainbird, bad: object
     ) -> None:

@@ -146,10 +146,11 @@ def is_retryable_transport_error(exc: httpx.HTTPError) -> bool:
 class Request(Generic[T]):
     """A fully described API call plus how to turn its response into ``T``.
 
-    ``timeout`` is this endpoint's default HTTP timeout (for example the 5 minutes the server
-    allows for compiling a large map). It applies only to the SDK's own ``httpx`` client and
-    only when the caller did not pass ``timeout=``; an explicit client timeout, or the timeout
-    of a caller-supplied ``http_client``, always wins.
+    ``timeout`` is this endpoint's default **read** timeout (for example the 5 minutes the
+    server allows for compiling a large map); connecting, writing and waiting for a pooled
+    connection keep the 30-second default. It applies only to the SDK's own ``httpx`` client
+    and only when the caller did not pass ``timeout=``; an explicit client timeout, or the
+    timeout of a caller-supplied ``http_client``, always wins.
     """
 
     method: str
@@ -586,7 +587,7 @@ class _BaseTransport:
             if not self._owns_client:
                 kwargs["timeout"] = self.config.timeout
         elif self._owns_client and not isinstance(request.timeout, Unset):
-            kwargs["timeout"] = request.timeout
+            kwargs["timeout"] = httpx.Timeout(DEFAULT_TIMEOUT, read=request.timeout)
         return kwargs
 
 

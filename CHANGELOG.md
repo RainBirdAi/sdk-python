@@ -43,9 +43,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   source `rblang`, which stays in request bodies and in `.raw`. `get_map_source()` and
   `KnowledgeMapSource.from_dict()` also accept a `raelog` key, in case the platform renames it.
 - An empty source now raises `RainbirdConfigurationError("raelog must not be empty")`.
-- `validate_raelog()` and `update_draft()` wait up to 320 seconds by default (the server allows 5
-  minutes to compile a large map). This applies only to the SDK's own HTTP client and only when
-  you did not pass `timeout=`.
+- `validate_raelog()`, `update_draft()` and `create_version()` wait up to 320 seconds for the
+  reply by default (the server allows 5 minutes to compile a large map); connecting keeps the
+  30-second limit. This applies only to the SDK's own HTTP client and only when you did not pass
+  `timeout=`. The CLI's `--timeout` no longer defaults to 30, so these limits apply there too
+  unless you give it.
 - CLI help and messages say Raelog (`map get --out` prints `wrote N chars of Raelog to ...`);
   the `--json` output is unchanged.
 - The example `create_map_from_rblang.py` is now `create_map_from_raelog.py`.

@@ -40,7 +40,7 @@ from dataclasses import asdict, is_dataclass
 from typing import Any, NoReturn, TextIO
 
 from ._answers import SKIP, normalize_facts
-from ._http import env_api_key
+from ._http import UNSET, Unset, env_api_key
 from ._ops import map_version_param, suite_payload
 from ._version import __version__
 from .client import Rainbird, Session, engine_version
@@ -102,6 +102,12 @@ def _emit_json(value: Any) -> None:
     print(json.dumps(_to_jsonable(value), indent=2, ensure_ascii=False, default=str))
 
 
+def _timeout(args: argparse.Namespace) -> float | Unset:
+    """``--timeout`` when given; otherwise ``UNSET``, so the SDK keeps its per-endpoint defaults
+    (30 s, and 320 s for the calls that compile a map)."""
+    return UNSET if args.timeout is None else float(args.timeout)
+
+
 def _client(args: argparse.Namespace) -> Rainbird:
     return Rainbird(
         api_key=args.api_key,
@@ -109,7 +115,7 @@ def _client(args: argparse.Namespace) -> Rainbird:
         engine=args.engine,
         evidence_key=args.evidence_key,
         interaction_key=args.interaction_key,
-        timeout=args.timeout,
+        timeout=_timeout(args),
     )
 
 
@@ -266,7 +272,7 @@ def cmd_version(args: argparse.Namespace) -> None:
         with _client(args) as rb:
             version = rb.version()
     else:  # GET /version is public; do not demand a key for a connectivity check
-        version = engine_version(args.base_url, engine=args.engine, timeout=args.timeout)
+        version = engine_version(args.base_url, engine=args.engine, timeout=_timeout(args))
     if args.json:
         _emit_json({"engine": version, "sdk": __version__})
     else:
@@ -577,16 +583,14 @@ def cmd_interactions(args: argparse.Namespace) -> None:
             print(f"{when}  {event.event:<10} {json.dumps(event.values, ensure_ascii=False)}")
 
 
-def _map_version(text: str | None) -> int | str | None:
+def _map_version(text: str | None) -> str | None:
     """``--version`` of ``map get``: ``auto``, ``draft`` or a number (usage error otherwise)."""
     if text is None:
         return None
-    value: int | str = int(text) if text.strip().isdigit() else text
     try:
-        map_version_param(value)
+        return map_version_param(text)
     except RainbirdConfigurationError as exc:
         _die(str(exc), EXIT_USAGE)
-    return value
 
 
 def cmd_map_get(args: argparse.Namespace) -> None:
@@ -670,7 +674,9 @@ def cmd_map_update_draft(args: argparse.Namespace) -> None:
     if args.json:
         _emit_json(result)
     else:
-        _print_compile_report(result, f"saved the draft of {args.km_id}")
+        _print_compile_report(result, f"saved the draft of {args.km_id}" if result.valid else None)
+    if not result.valid:  # the engine answers 400 for this, but never report success for it
+        raise SystemExit(EXIT_FAILED)
 
 
 def cmd_map_save_version(args: argparse.Namespace) -> None:
@@ -848,7 +854,10 @@ def _add_global_options(parser: argparse.ArgumentParser, *, suppress: bool) -> N
         "--interaction-key", default=default(None), help="x-interaction-key for interaction logs"
     )
     parser.add_argument(
-        "--timeout", type=float, default=default(30.0), help="request timeout in seconds"
+        "--timeout",
+        type=float,
+        default=default(None),
+        help="request timeout in seconds (default: 30; up to 320 for calls that compile a map)",
     )
     parser.add_argument(
         "--json", action="store_true", default=default(False), help="print raw JSON instead of text"

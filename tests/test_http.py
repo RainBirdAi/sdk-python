@@ -1365,7 +1365,11 @@ class TestSyncTransportPrepare:
         transport.send(Request("GET", "things", parse=json_body, timeout=320.0))
         transport.send(GET_THINGS)  # no request timeout: the client's 30 s
         timeouts = [r.extensions["timeout"] for r in handler.requests]
-        assert timeouts == [httpx.Timeout(320.0).as_dict(), httpx.Timeout(30.0).as_dict()]
+        # only the read wait grows; connect/write/pool keep the 30 s default
+        assert timeouts == [
+            httpx.Timeout(30.0, read=320.0).as_dict(),
+            httpx.Timeout(30.0).as_dict(),
+        ]
 
     def test_explicit_client_timeout_wins_over_request_timeout(self) -> None:
         handler = ScriptedHandler()

@@ -25,6 +25,7 @@ import httpx
 import pytest
 
 from rainbird_ai import Rainbird, cli
+from rainbird_ai._http import UNSET
 from rainbird_ai._version import __version__
 from rainbird_ai.client import engine_version as real_engine_version
 
@@ -203,7 +204,7 @@ class TestParser:
         assert args.json is False
         assert args.api_key is None
         assert args.base_url is None
-        assert args.timeout == 30.0
+        assert args.timeout is None  # not given: the SDK keeps its per-endpoint defaults
         assert args.func is cli.cmd_version
 
     def test_query_option_defaults(self) -> None:
@@ -351,8 +352,30 @@ class TestGlobalOptionPlacement:
         assert args.engine is None
         assert args.evidence_key is None
         assert args.interaction_key is None
-        assert args.timeout == 30.0
+        assert args.timeout is None
         assert args.json is False
+
+    def test_omitted_timeout_reaches_the_client_as_unset(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: list[object] = []
+
+        class Stop(Exception):
+            pass
+
+        def fake_client(*_args: object, timeout: object = None, **_kwargs: object) -> Rainbird:
+            seen.append(timeout)
+            raise Stop
+
+        monkeypatch.setattr(cli, "Rainbird", fake_client)
+        for argv in (
+            ["map", "save-version", "KM"],
+            ["--timeout", "5", "map", "save-version", "KM"],
+        ):
+            with pytest.raises(Stop):
+                cli.main(argv)
+        assert seen[0] is UNSET  # so map calls that compile keep their 320 s read timeout
+        assert seen[1] == 5.0
 
     def test_value_after_subcommand_overrides_value_before_it(self) -> None:
         args = cli.build_parser().parse_args(
@@ -2150,6 +2173,25 @@ class TestMapLifecycle:
         result = run("map", "get", KM_ID, "--version", "1")
         assert result.code == 0, result.err
         assert fake.last.params == {"version": "1"}
+
+    @pytest.mark.parametrize("bad", ["\u00b2", "-1", "1.5"])
+    def test_map_get_odd_versions_are_usage_errors_not_tracebacks(
+        self, run: Runner, fake: FakeRainbird, bad: str
+    ) -> None:
+        result = run("map", "get", KM_ID, "--version", bad)
+        assert result.code == 2
+        assert fake.requests == []
+
+    def test_update_draft_never_reports_success_for_an_invalid_report(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "map.raelog"
+        path.write_text(RBLANG, encoding="utf-8")
+        fake.fail_next(200, VALIDATE_ERROR)  # an engine that answered 200 with valid: false
+        result = run("map", "update-draft", KM_ID, "--file", str(path))
+        assert result.code == 4
+        assert result.out.startswith("invalid\n")
+        assert "saved" not in result.out
 
     def test_map_get_bad_version_is_a_usage_error(self, run: Runner, fake: FakeRainbird) -> None:
         result = run("map", "get", KM_ID, "--version", "latest")

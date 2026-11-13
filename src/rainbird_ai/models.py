@@ -1656,7 +1656,7 @@ class MapVersion(_RawMixin):
     def from_dict(cls, data: JSON, *, km_id: str = "") -> MapVersion:
         number = _get(data, "version", "number")
         if isinstance(number, bool) or not isinstance(number, int):
-            raise ValueError("response did not include a version number")
+            raise UnexpectedResponseError("response did not include a version number", body=data)
         version_id = _get(data, "uuid", "kmVersionID", "versionID")
         return cls(
             km_id=km_id,

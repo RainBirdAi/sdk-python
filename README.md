@@ -654,7 +654,8 @@ rb.get_map_source(km_id, version=2)             # a numbered version (404 if the
 ```
 
 - `update_draft()` returns the compiler report (`valid` is `True`; check `warnings`). Compiling can
-  take minutes on a very large map, so the SDK's own client waits up to 320 seconds for it.
+  take minutes on a very large map, so the SDK's own client waits up to 320 seconds for the reply
+  (also for `create_version()` and `validate_raelog()`), unless you set `timeout=`.
 - `create_version()` copies the draft's tests onto the new version; `message` (the version's
   description) is at most 2,000 characters, checked before sending. A draft that does not compile
   raises `MapCompileError` and saves nothing. The new version is not live until `set_live()`.
@@ -670,7 +671,9 @@ rb.get_map_source(km_id, version=2)             # a numbered version (404 if the
 Installing the package adds a `rainbird` command. It reads the same environment variables as the
 client, and the global options `--api-key`, `--base-url`, `--engine`, `--evidence-key`,
 `--interaction-key`, `--timeout` and `--json` (print the raw API JSON) may be given before or after
-the subcommand (`rainbird --json version` and `rainbird version --json` are equivalent).
+the subcommand (`rainbird --json version` and `rainbird version --json` are equivalent). Without
+`--timeout` the SDK's defaults apply: 30 seconds, and up to 320 seconds for the map commands that
+compile Raelog (`map validate`, `map update-draft`, `map save-version`).
 
 ```bash
 export RAINBIRD_API_KEY=... RAINBIRD_KM_ID=...

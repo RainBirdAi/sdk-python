@@ -9,7 +9,7 @@ parsing live here exactly once.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 import httpx
@@ -370,7 +370,8 @@ def map_version_param(version: int | str | None) -> str | None:
     """The ``version`` query value for ``GET /analysis/file``: ``auto``, ``draft`` or a number.
 
     ``None`` leaves it out (the server then returns the draft). Words are matched without regard
-    to case; anything else raises :class:`~rainbird_ai.RainbirdConfigurationError`.
+    to case, and a string of ASCII digits (``"3"``, from a config file say) counts as a number;
+    anything else raises :class:`~rainbird_ai.RainbirdConfigurationError`.
     """
     if version is None:
         return None
@@ -380,8 +381,12 @@ def map_version_param(version: int | str | None) -> str | None:
         if version < 0:
             raise RainbirdConfigurationError("version must not be negative (0 is the draft)")
         return str(version)
-    if isinstance(version, str) and version.strip().lower() in {"auto", "draft"}:
-        return version.strip().lower()
+    if isinstance(version, str):
+        word = version.strip().lower()
+        if word in {"auto", "draft"}:
+            return word
+        if word.isascii() and word.isdigit():
+            return str(int(word))
     raise RainbirdConfigurationError(
         f"version must be 'auto', 'draft' or a version number, not {version!r}"
     )
@@ -581,6 +586,13 @@ def add_readme(km_id: str, readme: str) -> Request[ReadmeAdded]:
     )
 
 
+def _validation(response: httpx.Response) -> ValidationResult:
+    data = _object(response)
+    if data.get("valid") is None:
+        raise _missing(data, "valid", response)
+    return ValidationResult.from_dict(data)
+
+
 def validate_raelog(raelog: str) -> Request[ValidationResult]:
     """``POST /validate``: compile Raelog without storing it (the body key is still ``rblang``).
 
@@ -588,19 +600,12 @@ def validate_raelog(raelog: str) -> Request[ValidationResult]:
     the ``valid`` key and leaves the verdict to the caller.
     """
     body = {"rblang": _require(raelog, "raelog")}
-
-    def parse(response: httpx.Response) -> ValidationResult:
-        data = _object(response)
-        if data.get("valid") is None:
-            raise _missing(data, "valid", response)
-        return ValidationResult.from_dict(data)
-
     return Request(
         method="POST",
         path="validate",
         json=body,
         headers=_V1_HEADERS,
-        parse=parse,
+        parse=_validation,
         timeout=COMPILE_TIMEOUT,
     )
 
@@ -611,11 +616,18 @@ def validate_raelog(raelog: str) -> Request[ValidationResult]:
 MAX_VERSION_MESSAGE = 2000
 
 
-def _validation(response: httpx.Response) -> ValidationResult:
-    data = _object(response)
-    if data.get("valid") is None:
-        raise _missing(data, "valid", response)
-    return ValidationResult.from_dict(data)
+def _map_version(km_id: str) -> Callable[[httpx.Response], MapVersion]:
+    """Parser for the ``{"version": N, "uuid": ...}`` bodies of the version endpoints."""
+    clean_km = str(km_id).strip()
+
+    def parse(response: httpx.Response) -> MapVersion:
+        data = _object(response)
+        number = data.get("version")
+        if isinstance(number, bool) or not isinstance(number, int):
+            raise _missing(data, "version", response)
+        return MapVersion.from_dict(data, km_id=clean_km)
+
+    return parse
 
 
 def update_draft(km_id: str, raelog: str) -> Request[ValidationResult]:
@@ -656,17 +668,13 @@ def create_version(km_id: str, message: str | None = None) -> Request[MapVersion
                 f"message is longer than {MAX_VERSION_MESSAGE} characters ({len(message)})"
             )
         body["message"] = message
-    clean_km = str(km_id).strip()
-
-    def parse(response: httpx.Response) -> MapVersion:
-        data = _object(response)
-        try:
-            return MapVersion.from_dict(data, km_id=clean_km)
-        except ValueError:
-            raise _missing(data, "version", response) from None
-
     return Request(
-        method="POST", path=f"maps/{segment}/versions", json=body, headers=_V1_HEADERS, parse=parse
+        method="POST",
+        path=f"maps/{segment}/versions",
+        json=body,
+        headers=_V1_HEADERS,
+        parse=_map_version(km_id),
+        timeout=COMPILE_TIMEOUT,  # saving a version compiles the draft too
     )
 
 
@@ -685,19 +693,10 @@ def set_live(km_id: str, version: int) -> Request[MapVersion]:
             "version must be a saved version's number, 1 or more; the draft can't go live"
         )
     segment = path_segment(km_id, "km_id")
-    clean_km = str(km_id).strip()
-
-    def parse(response: httpx.Response) -> MapVersion:
-        data = _object(response)
-        try:
-            return MapVersion.from_dict(data, km_id=clean_km)
-        except ValueError:
-            raise _missing(data, "version", response) from None
-
     return Request(
         method="PUT",
         path=f"maps/{segment}/live",
         json={"version": version},
         headers=_V1_HEADERS,
-        parse=parse,
+        parse=_map_version(km_id),
     )
