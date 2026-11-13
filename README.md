@@ -114,7 +114,7 @@ numeric option, and then the option's own value is what gets sent, since that is
 instance the engine knows. Pass `strict=False` to let the API be the judge. Calling `answer()` with
 no pending question raises `NoPendingQuestionError`.
 
-Option checking is not a spell-checker. `canAdd` defaults to true in RBLang, so unless the map
+Option checking is not a spell-checker. `canAdd` defaults to true in Raelog, so unless the map
 author writes `canAdd="false"` on the relationship, `can_add` is true, any value is sent, and the
 engine creates a new concept instance for it. Set `canAdd="false"` in the map when you want
 misspelt answers rejected client-side.
@@ -423,7 +423,7 @@ RainbirdError
 ├── NoPendingQuestionError          answer() with nothing to answer
 ├── InvalidAnswerError              answer does not fit the pending question
 ├── InvalidFactError                fact payload is malformed
-├── KnowledgeMapError               /maps accepted the request but rejected the RBLang
+├── KnowledgeMapError               /maps accepted the request but rejected the Raelog
 ├── NaturalLanguageError            /nl/* endpoint returned an error object
 ├── TestRunFailedError              a knowledge map test run ended with status "failed"
 ├── RainbirdTransportError
@@ -485,12 +485,18 @@ or `<`, and be at most 64 characters.
 
 ### Source and new maps
 
+Raelog is the new name for RBLang, the XML language a knowledge map is written in (files use the
+`.raelog` extension). The SDK's names follow it: `KnowledgeMapSource.raelog`,
+`create_map(name, raelog)` and `validate_raelog()`. The API itself still calls the source `rblang`,
+so that key stays in request bodies and in `.raw`. The old spellings (`source.rblang`,
+`create_map(..., rblang=...)`, `validate_rblang()`) keep working and emit a `DeprecationWarning`.
+
 ```python
 source = rb.get_map_source("KM_ID")     # GET /analysis/file/{kmID}
-source.rblang                           # the RBLang XML
+source.raelog                           # the Raelog XML
 source.concepts, source.relationships   # summaries as returned by the API
 
-rblang = """<?xml version="1.0" encoding="UTF-8"?>
+raelog = """<?xml version="1.0" encoding="UTF-8"?>
 <rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">
   <concept name="Person" type="string"/>
   <concept name="Language" type="string"/>
@@ -500,13 +506,13 @@ rblang = """<?xml version="1.0" encoding="UTF-8"?>
   <relinst type="speaks" subject="Tom" object="German" cf="100"/>
 </rbl:kb>"""
 
-created = rb.create_map("Languages", rblang, description="Who speaks what")   # POST /maps
+created = rb.create_map("Languages", raelog, description="Who speaks what")   # POST /maps
 created.km_id                                   # GUID to pass to rb.start()
 created.id                                      # Rainbird's numeric id
 created.description                             # optional; sent only when you pass it
 ```
 
-When Rainbird rejects the RBLang it still answers HTTP 200 with an `error` key; the SDK turns that
+When Rainbird rejects the Raelog it still answers HTTP 200 with an `error` key; the SDK turns that
 into `KnowledgeMapError` (`.errors`, `.body`). Only a truthy `err`, `errors` or `error` value
 counts as a failure (`{"error": false}`, `null`, `""`, `0`, `[]` and `{}` are success); an
 informational `message` alongside `kmID` on a success body does not. A map name Rainbird does not
@@ -585,21 +591,22 @@ versions keep their own readme, so the new one reaches users with the next publi
 server rejects a readme over 100,000 characters, or one that starts with `<` (Studio would open it
 as HTML), with `BadRequestError`. There is no API to replace or delete a readme.
 
-### Validating RBLang
+### Validating Raelog
 
-> `POST /validate` is newer than the other endpoints here and was not yet deployed on any Rainbird
-> host on 27 October 2026; until it is, `validate_rblang()` raises `NotFoundError` (404).
+> `POST /validate` shipped after the other endpoints here; Community and Enterprise serve it
+> (checked on engine 4.124.0 in November 2026). An older self-hosted engine answers 404, which
+> `validate_raelog()` raises as `NotFoundError`.
 
 ```python
-result = rb.validate_rblang(rblang)     # POST /validate -> ValidationResult; nothing is stored
+result = rb.validate_raelog(raelog)     # POST /validate -> ValidationResult; nothing is stored
 if not result.valid:
     for error in result.errors:         # at most one: compilation stops at the first error
         print(error.line, error.message)        # line is None when the compiler gives none
-for warning in result.warnings:         # reported only for valid RBLang
+for warning in result.warnings:         # reported only for valid Raelog
     print(warning)                      # "line 12: ..."
 ```
 
-Invalid RBLang is a normal result (HTTP 200), not an exception. The server allows up to 5 minutes
+Invalid Raelog is a normal result (HTTP 200), not an exception. The server allows up to 5 minutes
 for very large maps, so you may need `Rainbird(timeout=...)` above the default 30 seconds. A body
 over the size limit (1 MB for tests and readmes, 10 MB for `/validate`) raises
 `RequestTooLargeError` (413).
@@ -624,9 +631,9 @@ rainbird inject --session SID --fact Tom "lives in" Germany --fact Ana "lives in
 rainbird evidence --session SID --fact-id WA:RF:... --tree --url   # nested tree + Studio link
 rainbird interact "Tom lives in Germany. What does Tom speak?"
 rainbird interactions --session SID --format csv
-rainbird map get KM_ID --out map.rbl                          # undocumented endpoint
-rainbird map create --name "My map" --file map.rbl --description "Claims triage"   # --description is optional
-rainbird map validate --file map.rbl                          # exit 4 if the RBLang is invalid
+rainbird map get KM_ID --out map.raelog                       # undocumented endpoint
+rainbird map create --name "My map" --file map.raelog --description "Claims triage"   # --description is optional
+rainbird map validate --file map.raelog                       # exit 4 if the Raelog is invalid
 rainbird map add-readme KM_ID --file README.md
 rainbird map get-tests KM_ID --out tests.json                 # list the suite, or save it as JSON
 rainbird map create-tests KM_ID --file tests.json             # a JSON list, or get-tests --json output
@@ -672,7 +679,7 @@ non-interactive stdin or Ctrl-D): the question is printed to stdout (with `--jso
 response plus `"session_id"`) and `rainbird: session SID is waiting for an answer; resume with
 --session SID` to stderr; `3` is also used when a test run has not finished (`map test-run`, or
 `map run-tests` after `--max-wait`); `4` a check failed: `map run-tests` or `map test-run` found
-failing tests, or `map validate` found an error in the RBLang; `130` interrupted.
+failing tests, or `map validate` found an error in the Raelog; `130` interrupted.
 
 ## Testing your own code
 

@@ -1,11 +1,11 @@
-"""Check a knowledge map the way a CI job would: validate its RBLang, make sure it has a test
+"""Check a knowledge map the way a CI job would: validate its Raelog, make sure it has a test
 suite, run the suite on the draft and exit non-zero when a test fails.
 
 !!! UNDOCUMENTED, UNSTABLE ENDPOINTS !!!
 The endpoints used here (``/analysis/file/{kmID}``, ``/maps/{kmID}/tests``,
 ``/maps/{kmID}/runs``, ``/runs/{runID}`` and ``/validate``) are NOT in Rainbird's public
-OpenAPI specification and may change without notice. ``POST /validate`` was not yet deployed
-on any Rainbird host in October 2026, so the script skips that step when the host answers 404.
+OpenAPI specification and may change without notice. ``POST /validate`` shipped after the
+others, so the script skips that step when an older self-hosted engine answers 404.
 
 When the map has no tests, one is created from the arguments: query SUBJECT RELATIONSHIP and
 expect exactly one result, OBJECT. Tests created through the API appear in Studio's Unit
@@ -58,11 +58,11 @@ def main() -> None:
     subject, relationship, obj = args if len(args) == 3 else ("Tom", "speaks", "German")
 
     with Rainbird() as rb:  # reads RAINBIRD_API_KEY / RAINBIRD_API_URL
-        # 1. Does the map's RBLang compile? POST /validate stores nothing.
+        # 1. Does the map's Raelog compile? POST /validate stores nothing.
         try:
-            checked = rb.validate_rblang(rb.get_map_source(km_id).rblang)
+            checked = rb.validate_raelog(rb.get_map_source(km_id).raelog)
         except NotFoundError:
-            print("validate: not available on this host yet, skipped")
+            print("validate: this host has no /validate endpoint, skipped")
         else:
             for message in [*checked.errors, *checked.warnings]:
                 print(f"validate: {message}")  # "line 12: ..." when the compiler gives a line

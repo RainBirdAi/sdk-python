@@ -27,6 +27,7 @@ import httpx
 
 from . import _ops
 from ._answers import SKIP, build_answers, build_skip, normalize_answers, normalize_facts
+from ._compat import renamed_argument, warn_renamed
 from ._http import (
     ENV_KM_ID,
     UNSET,
@@ -304,24 +305,34 @@ class Rainbird:
     # -- knowledge maps (undocumented endpoints) ---------------------------------------
 
     def get_map_source(self, km_id: str) -> KnowledgeMapSource:
-        """RBLang source of a knowledge map via ``GET /analysis/file/{kmID}``.
+        """Raelog source of a knowledge map via ``GET /analysis/file/{kmID}``.
 
         This endpoint is not in the public OpenAPI specification and may change.
         """
         result: KnowledgeMapSource = self._send(_ops.map_source(km_id))
         return result
 
-    def create_map(self, name: str, rblang: str, description: str | None = None) -> CreateMapResult:
-        """Create a knowledge map from RBLang via ``POST /maps``.
+    def create_map(
+        self,
+        name: str,
+        raelog: str | None = None,
+        description: str | None = None,
+        *,
+        rblang: str | None = None,
+    ) -> CreateMapResult:
+        """Create a knowledge map from Raelog via ``POST /maps``.
 
-        The body is ``{"rblang", "name", "description"}``; ``description`` is optional and
-        sent only when given. Raises :class:`~rainbird_ai.errors.KnowledgeMapError` when
-        Rainbird rejects the RBLang (it replies HTTP 200 with an ``error`` key in that case), and
+        The body is ``{"rblang", "name", "description"}`` (the API still calls the Raelog
+        source ``rblang``); ``description`` is optional and sent only when given. Raises
+        :class:`~rainbird_ai.errors.KnowledgeMapError` when Rainbird rejects the Raelog (it
+        replies HTTP 200 with an ``error`` key in that case), and
         :class:`~rainbird_ai.BadRequestError` ``NAME_ERROR`` for a name it does not accept (one
-        containing ``:``, for example).
+        containing ``:``, for example). The deprecated ``rblang=`` keyword still works in place
+        of ``raelog`` and emits a :class:`DeprecationWarning`.
         This endpoint is not in the public OpenAPI specification and may change.
         """
-        result: CreateMapResult = self._send(_ops.create_map(name, rblang, description))
+        source = renamed_argument(raelog, rblang, new="raelog", old="rblang")
+        result: CreateMapResult = self._send(_ops.create_map(name, source or "", description))
         return result
 
     # -- knowledge map tests, readme and validation (undocumented endpoints) -----------
@@ -426,19 +437,27 @@ class Rainbird:
         result: ReadmeAdded = self._send(_ops.add_readme(km_id, readme))
         return result
 
-    def validate_rblang(self, rblang: str) -> ValidationResult:
-        """Compile RBLang without saving it via ``POST /validate``.
+    def validate_raelog(self, raelog: str) -> ValidationResult:
+        """Compile Raelog without saving it via ``POST /validate``.
 
-        Invalid RBLang is a normal result, not an exception: check ``result.valid``,
+        Invalid Raelog is a normal result, not an exception: check ``result.valid``,
         ``result.errors`` (at most one; compilation stops at the first) and
-        ``result.warnings`` (reported only for valid RBLang), each with a ``message`` and an
+        ``result.warnings`` (reported only for valid Raelog), each with a ``message`` and an
         optional ``line``. The server allows up to 5 minutes for very large maps, so you may
         need a client with a longer ``timeout``. This endpoint is newer than the others and not
         in the public OpenAPI specification: a host whose engine predates it answers 404
         (:class:`~rainbird_ai.NotFoundError`).
         """
-        result: ValidationResult = self._send(_ops.validate_rblang(rblang))
+        result: ValidationResult = self._send(_ops.validate_raelog(raelog))
         return result
+
+    def validate_rblang(self, rblang: str) -> ValidationResult:
+        """Deprecated alias of :meth:`validate_raelog` (RBLang is now called Raelog).
+
+        Behaves exactly like :meth:`validate_raelog` and emits a :class:`DeprecationWarning`.
+        """
+        warn_renamed("Rainbird.validate_rblang()", "Rainbird.validate_raelog()")
+        return self.validate_raelog(rblang)
 
 
 class Session:
@@ -583,7 +602,7 @@ class Session:
 
         ``strict`` validates the value against the question's options/plurality before
         sending; set ``False`` to defer all validation to the API. Options are enforced
-        only when the map sets ``canAdd="false"`` (RBLang defaults it to true), so a
+        only when the map sets ``canAdd="false"`` (Raelog defaults it to true), so a
         misspelt value is otherwise sent and becomes a new concept instance.
         """
         target = question or self.pending_question

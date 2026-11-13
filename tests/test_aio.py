@@ -1945,8 +1945,8 @@ class TestKnowledgeMaps:
         source = await rb.get_map_source(KM_ID)
         assert isinstance(source, KnowledgeMapSource)
         assert source.km_id == KM_ID
-        assert source.rblang == RBLANG
-        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in source.rblang
+        assert source.raelog == RBLANG
+        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in source.raelog
         assert [c["name"] for c in source.concepts] == ["Person", "Language"]
         assert source.relationships == [
             {"name": "speaks", "subject": "Person", "object": "Language"}
@@ -2033,7 +2033,7 @@ class TestKnowledgeMaps:
     ) -> None:
         with pytest.raises(RainbirdConfigurationError, match="name"):
             await rb.create_map("", RBLANG)
-        with pytest.raises(RainbirdConfigurationError, match="rblang"):
+        with pytest.raises(RainbirdConfigurationError, match="raelog"):
             await rb.create_map("Name", "  ")
         assert fake.requests == []
 
@@ -2176,20 +2176,20 @@ class TestReadmeAndValidation:
             await rb.add_readme(KM_ID, " ")
         assert fake.requests == []
 
-    async def test_validate_rblang(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
-        result = await rb.validate_rblang(RBLANG)
+    async def test_validate_raelog(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
+        result = await rb.validate_raelog(RBLANG)
         assert isinstance(result, ValidationResult)
         assert result.valid and len(result.warnings) == 2
         assert fake.last.path == "/validate"
         assert fake.last.headers["version"] == "v1"
-        invalid = await rb.validate_rblang("<kb/>")
+        invalid = await rb.validate_raelog("<kb/>")
         assert not invalid.valid
         assert invalid.raw == VALIDATE_ERROR
 
-    async def test_validate_rblang_413(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
+    async def test_validate_raelog_413(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
         fake.fail_next(413, {"error": "rblang is too large to validate"})
         with pytest.raises(RequestTooLargeError, match="too large to validate"):
-            await rb.validate_rblang(RBLANG)
+            await rb.validate_raelog(RBLANG)
 
 
 # --------------------------------------------------------------------------- error mapping

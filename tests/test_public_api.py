@@ -991,6 +991,7 @@ class TestSyncAsyncParity:
             ("AsyncRainbird.wait_for_test_run", "coroutine"),
             ("AsyncRainbird.run_tests", "coroutine"),
             ("AsyncRainbird.add_readme", "coroutine"),
+            ("AsyncRainbird.validate_raelog", "coroutine"),
             ("AsyncRainbird.validate_rblang", "coroutine"),
             ("AsyncRainbird.aclose", "coroutine"),
             ("AsyncRainbird.resume", "plain"),

@@ -7,7 +7,8 @@ OpenAPI 3.1 spec. Do not hand-roll HTTP calls with `requests`; use the SDK.
 ## 1. What Rainbird is
 
 Rainbird is a decision-intelligence platform. Domain experts build a **knowledge map**
-(concepts, relationships, rules, written in RBLang XML) in Rainbird Studio and publish it.
+(concepts, relationships, rules, written in Raelog XML, formerly called RBLang) in Rainbird
+Studio and publish it.
 Client code then:
 
 1. **starts a session** against a knowledge map (a `kmID` GUID),
@@ -61,7 +62,7 @@ CLI notes for scripting:
   `rainbird: session <SID> is waiting for an answer; resume with --session <SID>` to stderr; `3`
   also means a test run has not finished (`map test-run`, `map run-tests` after `--max-wait`); `4`
   a check failed (`map run-tests` / `map test-run` found failing tests, `map validate` found an
-  RBLang error); a test run that ended `failed` exits 1; `130`
+  Raelog error); a test run that ended `failed` exits 1; `130`
   interrupted. Interactive rejections re-prompt and print `  ! <message>` to stderr, but only for
   answer-level problems (`InvalidAnswerError`, `InvalidFactError`, `BadRequestError`); a 401, a 404
   (session not found), a network error or any other failure exits 1 immediately.
@@ -142,10 +143,10 @@ synchronous; `iter_evidence_tree()` returns an `AsyncIterator` (`async for`).
 - `evidence(session_id, fact_id, *, evidence_key=None) -> Evidence` - session-independent evidence lookup.
 - `evidence_url(session_id, fact_id, *, studio_url=None) -> str` - `{studio}/evidence?id={factID}&api={base_url}&sid={sid}` link to the Studio evidence UI.
 - `get_map_source(km_id) -> KnowledgeMapSource` - UNDOCUMENTED `GET /analysis/file/{kmID}` (section 12).
-- `create_map(name, rblang, description=None) -> CreateMapResult` - UNDOCUMENTED `POST /maps` (section 12).
+- `create_map(name, raelog, description=None) -> CreateMapResult` - UNDOCUMENTED `POST /maps` (section 12). The deprecated `rblang=` keyword still works (`DeprecationWarning`).
 - `create_tests(km_id, tests) -> TestSuiteCreated`, `get_tests(km_id) -> TestSuite` - UNDOCUMENTED `POST|GET /maps/{kmID}/tests` (section 12).
 - `start_test_run(km_id) -> TestRunStarted`, `get_test_run(run_id) -> TestRun`, `wait_for_test_run(run_id, *, poll_interval=1.0, timeout=300.0) -> TestRun`, `run_tests(km_id, *, poll_interval=1.0, timeout=300.0) -> TestRun` - UNDOCUMENTED `POST /maps/{kmID}/runs`, `GET /runs/{runID}` (section 12).
-- `add_readme(km_id, readme) -> ReadmeAdded` - UNDOCUMENTED `POST /maps/{kmID}/readme`; `validate_rblang(rblang) -> ValidationResult` - UNDOCUMENTED `POST /validate`, not deployed yet (section 12).
+- `add_readme(km_id, readme) -> ReadmeAdded` - UNDOCUMENTED `POST /maps/{kmID}/readme`; `validate_raelog(raelog) -> ValidationResult` - UNDOCUMENTED `POST /validate` (section 12); `validate_rblang(rblang)` is its deprecated alias.
 - `close()`; context manager; properties `base_url`, `studio_url`, `http` (the `httpx.Client`), `config`.
 
 ### `Session` (from `rb.start()` / `rb.resume()`)
@@ -224,7 +225,7 @@ Natural language (beta):
 - `NLError(code, message, suggested_chat_response, status_code)`; `NLMetadata(endpoint, session_id, query_submitted_at, language_engine_response_ms, prompt_tokens, completion_tokens, total_tokens, api_version)`.
 
 Knowledge maps (undocumented endpoints):
-- `KnowledgeMapSource(km_id, rblang: str, concepts: list, relationships: list)`.
+- `KnowledgeMapSource(km_id, raelog: str, concepts: list, relationships: list)`; `.rblang` and the `rblang=` constructor keyword are deprecated aliases (`DeprecationWarning`).
 - `CreateMapResult(km_id: str (GUID for start()), name, id (Rainbird numeric id))`.
 - `TestSuite(km_id, test_count: int, tests: list)` (`tests` exactly as stored; `len()`/iteration over the tests); `TestSuiteCreated(km_id, test_count: int | None)`; `ReadmeAdded(km_id)`.
 - `TestRunStarted(run_id, km_id)`; `TestRun(run_id, status: TestRunStatus | str, summary: TestRunSummary, results: list[TestResult], error: TestRunError | None)` with `is_finished` (`complete` or `failed`), `is_complete`, `is_failed`, `all_passed` (complete and every test passed), `failures` (results with status `fail`/`error`).
@@ -392,10 +393,16 @@ retry_post_on_transport_error=False)`, exponential backoff with jitter, honours 
 
 Not in the OpenAPI spec; supplied by Rainbird maintainers and may change without notice.
 
-- `rb.get_map_source(km_id) -> KnowledgeMapSource` - `GET /analysis/file/{kmID}` with `X-API-Key`; returns `{"concepts": [...], "rels": [...], "rblang": "<?xml ..."}` -> `.rblang`, `.concepts`, `.relationships`.
-- `rb.create_map(name, rblang, description=None) -> CreateMapResult` - `POST /maps` with `X-API-Key` and `Version: v1`, body `{"rblang": xml, "name": name}` plus `"description": description` when given -> `{"kmID": "...", "id": 123, ...}` (`.description` echoes the response's value or your argument). On RBLang parse failure Rainbird replies **HTTP 200 with an `error` key**; the SDK raises `KnowledgeMapError` (`.errors`). Only truthy `err`/`errors`/`error` values are treated as failures (`{"error": false}`, `null`, `""`, `0`, `[]` and `{}` are success); an informational `message` on a success body is ignored. A name Rainbird does not accept (seen: any name containing `:`) is HTTP 400 `{"error": "NAME_ERROR"}` -> `BadRequestError`. Use `result.km_id` with `rb.start()`.
+Raelog is the new name for RBLang (files use `.raelog`). SDK names use Raelog
+(`KnowledgeMapSource.raelog`, `create_map(name, raelog)`, `validate_raelog(raelog)`); the API still
+calls the source `rblang` in request bodies and responses (kept in `.raw`). The old SDK names
+(`.rblang`, `rblang=`, `validate_rblang()`) still work and emit `DeprecationWarning`; write new code
+with the Raelog names.
 
-Minimal RBLang: `<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang"><concept name="Person" type="string"/><concept name="Language" type="string"/><rel name="speaks" subject="Person" object="Language"/></rbl:kb>`
+- `rb.get_map_source(km_id) -> KnowledgeMapSource` - `GET /analysis/file/{kmID}` with `X-API-Key`; returns `{"concepts": [...], "rels": [...], "rblang": "<?xml ..."}` -> `.raelog`, `.concepts`, `.relationships`.
+- `rb.create_map(name, raelog, description=None) -> CreateMapResult` - `POST /maps` with `X-API-Key` and `Version: v1`, body `{"rblang": xml, "name": name}` plus `"description": description` when given -> `{"kmID": "...", "id": 123, ...}` (`.description` echoes the response's value or your argument). On Raelog parse failure Rainbird replies **HTTP 200 with an `error` key**; the SDK raises `KnowledgeMapError` (`.errors`). Only truthy `err`/`errors`/`error` values are treated as failures (`{"error": false}`, `null`, `""`, `0`, `[]` and `{}` are success); an informational `message` on a success body is ignored. A name Rainbird does not accept (seen: any name containing `:`) is HTTP 400 `{"error": "NAME_ERROR"}` -> `BadRequestError`. Use `result.km_id` with `rb.start()`.
+
+Minimal Raelog: `<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang"><concept name="Person" type="string"/><concept name="Language" type="string"/><rel name="speaks" subject="Person" object="Language"/></rbl:kb>`
 (concept types: `string|number|date|truth`; instances via `<concinst>`/`<relinst>`).
 
 Map tests, readme and validation. All send `X-API-Key` and `Version: v1`; errors are
@@ -409,7 +416,7 @@ failure 500 `{"error": {"type": "UNHANDLED", "trace": "<uuid>"}}`, which `.messa
 - `rb.get_test_run(run_id) -> TestRun` - `GET /runs/{runID}` -> `{"runID", "status", "summary": {"total", "passed", "failed", "errored", "notRun"}, "results": [{"index", "name", "status", "failedStepIndex"?, "errors"?, "expected"?, "actual"?}], "error"?: {"category", "message"}}`. Run status `pending|running|complete|failed|unknown`; result status `pass|fail|error|notRun|unknown`. Error categories: `unsupported_version`, `suite_load`, `engine`, `invalid_selection`, `timeout`, `store`, `panic`, `abandoned` (15 minutes without progress). 404 for unknown runs **and** runs on other users' maps; never "still starting".
 - `rb.wait_for_test_run(run_id, *, poll_interval=1.0, timeout=300.0) -> TestRun` polls until `complete` (returned, even with failing tests: check `all_passed`) or `failed` (`TestRunFailedError`); after `timeout` seconds `TestRunTimeoutError` (`None` = no limit). `rb.run_tests(km_id, ...)` = `start_test_run` + `wait_for_test_run`. Sync sleeps with `time.sleep`, async with `anyio.sleep`. Bad `poll_interval` (must be > 0) / `timeout` (>= 0 or `None`) raise `RainbirdConfigurationError` before any request.
 - `rb.add_readme(km_id, readme) -> ReadmeAdded` - `POST /maps/{kmID}/readme`, body `{"readme": markdown}` -> 201 `{"kmID"}`. Sets the **draft's** readme only if it has none (null, whitespace or `<p><br></p>`); 409 otherwise. Server limits: non-blank (also checked locally), at most 100,000 characters, must not start with `<` after whitespace/BOM (400). Published versions keep their readme until the next publish.
-- `rb.validate_rblang(rblang) -> ValidationResult` - `POST /validate`, body `{"rblang": xml}` -> **200 even for invalid RBLang**: `{"valid": bool, "errors": [{"message", "line"?}], "warnings": [...]}`; at most one error (compilation stops), warnings only when valid. Server allows 5 minutes (raise the client `timeout` for huge maps); 10 MB body limit (413). **Not deployed on any host as of 2026-10-27** (Community on engine 4.123.0 still answers 404); until it is, the call raises `NotFoundError`.
+- `rb.validate_raelog(raelog) -> ValidationResult` - `POST /validate`, body `{"rblang": xml}` -> **200 even for invalid Raelog**: `{"valid": bool, "errors": [{"message", "line"?}], "warnings": [...]}`; at most one error (compilation stops), warnings only when valid. Server allows 5 minutes (raise the client `timeout` for huge maps); 10 MB body limit (413). Live on Community and Enterprise (checked on engine 4.124.0, 2026-11-13); an older self-hosted engine answers 404 (`NotFoundError`).
 
 ## 13. Common mistakes
 
@@ -443,6 +450,6 @@ failure 500 `{"error": {"type": "UNHANDLED", "trace": "<uuid>"}}`, which `.messa
 - API request flow: https://docs.rainbird.ai/rainbird/developer-docs/api-guide/api-request-flow
 - Example API requests: https://docs.rainbird.ai/rainbird/developer-docs/api-guide/example-api-requests
 - API keys / publishing: https://docs.rainbird.ai/rainbird/knowledge-modelling/publishing-your-km/api-management
-- Knowledge modelling (RBLang, concepts, rules): https://docs.rainbird.ai/rainbird/knowledge-modelling/overview
+- Knowledge modelling (Raelog, formerly RBLang; concepts, rules): https://docs.rainbird.ai/rainbird/studio/overview
 - OpenAPI 3.1 reference (rendered spec, downloadable): https://rainbird.redoc.ly/
 - SDK source of truth: `src/rainbird_ai/client.py` (sync), `aio.py` (async), `models.py`, `_answers.py` (answer rules), `errors.py`.

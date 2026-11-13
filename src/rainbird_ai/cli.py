@@ -23,7 +23,7 @@ Exit codes: 0 success; 1 API, SDK or file error (message on stderr); 2 usage err
 3 a question is still pending and no input is available (``--no-input``,
 non-interactive stdin or Ctrl-D), or a test run has not finished (``map test-run``,
 ``map run-tests`` after ``--max-wait``); 4 a check failed (``map run-tests`` or
-``map test-run`` found failing tests, ``map validate`` found an RBLang error);
+``map test-run`` found failing tests, ``map validate`` found a Raelog error);
 130 interrupted.
 """
 
@@ -578,13 +578,13 @@ def cmd_map_get(args: argparse.Namespace) -> None:
         source = rb.get_map_source(args.km_id)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
-            fh.write(source.rblang)
+            fh.write(source.raelog)
         if not args.json:
-            print(f"wrote {len(source.rblang)} chars of RBLang to {args.out}")
+            print(f"wrote {len(source.raelog)} chars of Raelog to {args.out}")
     if args.json:
         _emit_json(source)
     elif not args.out:
-        print(source.rblang)
+        print(source.raelog)
 
 
 def _read_text(path: str) -> str:
@@ -596,9 +596,9 @@ def _read_text(path: str) -> str:
 
 
 def cmd_map_create(args: argparse.Namespace) -> None:
-    rblang = _read_text(args.file)
+    raelog = _read_text(args.file)
     with _client(args) as rb:
-        result = rb.create_map(args.name, rblang, args.description)
+        result = rb.create_map(args.name, raelog, args.description)
     if args.json:
         _emit_json(result)
     else:
@@ -606,9 +606,9 @@ def cmd_map_create(args: argparse.Namespace) -> None:
 
 
 def cmd_map_validate(args: argparse.Namespace) -> None:
-    rblang = _read_text(args.file)
+    raelog = _read_text(args.file)
     with _client(args) as rb:
-        result = rb.validate_rblang(rblang)
+        result = rb.validate_raelog(raelog)
     if args.json:
         _emit_json(result)
     else:
@@ -917,24 +917,24 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 - one statement 
 
     p = sub.add_parser(
         "map",
-        help="knowledge maps: source, readme, tests, RBLang validation (undocumented endpoints)",
+        help="knowledge maps: source, readme, tests, Raelog validation (undocumented endpoints)",
     )
     msub = p.add_subparsers(dest="map_command", required=True, metavar="ACTION")
 
     def map_command(name: str, help_text: str) -> argparse.ArgumentParser:
         return msub.add_parser(name, help=help_text, parents=[common])
 
-    mp = map_command("get", "download RBLang for a knowledge map")
+    mp = map_command("get", "download the Raelog source of a knowledge map")
     mp.add_argument("km_id")
-    mp.add_argument("--out", help="write RBLang to this file")
+    mp.add_argument("--out", help="write the Raelog to this file")
     mp.set_defaults(func=cmd_map_get)
-    mp = map_command("create", "create a knowledge map from an RBLang file")
+    mp = map_command("create", "create a knowledge map from a Raelog file")
     mp.add_argument("--name", required=True)
     mp.add_argument("--description", help="optional description stored with the map")
-    mp.add_argument("--file", required=True, help="RBLang XML file, or '-' for stdin")
+    mp.add_argument("--file", required=True, help="Raelog (.raelog) file, or '-' for stdin")
     mp.set_defaults(func=cmd_map_create)
-    mp = map_command("validate", "check RBLang without saving it (exit 4 if invalid)")
-    mp.add_argument("--file", required=True, help="RBLang XML file, or '-' for stdin")
+    mp = map_command("validate", "check Raelog without saving it (exit 4 if invalid)")
+    mp.add_argument("--file", required=True, help="Raelog (.raelog) file, or '-' for stdin")
     mp.set_defaults(func=cmd_map_validate)
     mp = map_command("add-readme", "add a Markdown readme to a map's draft (if it has none)")
     mp.add_argument("km_id")

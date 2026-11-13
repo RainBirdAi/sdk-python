@@ -7,6 +7,30 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- RBLang is now called Raelog, and the SDK's names follow it: `validate_raelog(raelog)` on
+  `Rainbird` and `AsyncRainbird`, `create_map(name, raelog, description=None)` and
+  `KnowledgeMapSource.raelog`. Requests and responses are unchanged: the API still calls the
+  source `rblang`, which stays in request bodies and in `.raw`. `get_map_source()` and
+  `KnowledgeMapSource.from_dict()` also accept a `raelog` key, in case the platform renames it.
+- An empty source now raises `RainbirdConfigurationError("raelog must not be empty")`.
+- CLI help and messages say Raelog (`map get --out` prints `wrote N chars of Raelog to ...`);
+  the `--json` output is unchanged.
+- The example `create_map_from_rblang.py` is now `create_map_from_raelog.py`.
+
+### Deprecated
+
+- `validate_rblang()`, the `rblang=` keyword of `create_map()`, the `KnowledgeMapSource.rblang`
+  attribute and the `rblang=` keyword of the `KnowledgeMapSource` constructor. They keep working,
+  emit a `DeprecationWarning` that points at the calling line, and will be removed in a future
+  major release. Passing both `raelog` and `rblang` raises `RainbirdConfigurationError`.
+
+### Fixed
+
+- The docs no longer say `POST /validate` is undeployed: Community and Enterprise serve it
+  (checked on engine 4.124.0). An older self-hosted engine still answers 404 (`NotFoundError`).
+
 ## [0.6.0] - 2026-10-27
 
 ### Added

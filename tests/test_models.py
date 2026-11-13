@@ -2176,9 +2176,9 @@ class TestKnowledgeMapSource:
     def test_fixture_with_km_id_argument(self) -> None:
         src = KnowledgeMapSource.from_dict(MAP_SOURCE, km_id=KM_ID)
         assert src.km_id == KM_ID
-        assert src.rblang == RBLANG
-        assert src.rblang.startswith("<?xml")
-        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in src.rblang
+        assert src.raelog == RBLANG
+        assert src.raelog.startswith("<?xml")
+        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in src.raelog
         assert src.concepts == MAP_SOURCE["concepts"]
         assert src.relationships == MAP_SOURCE["rels"]
         assert src.raw is MAP_SOURCE
@@ -2201,9 +2201,9 @@ class TestKnowledgeMapSource:
     def test_no_id_anywhere_is_empty_string(self) -> None:
         assert KnowledgeMapSource.from_dict({"rblang": "<x/>"}).km_id == ""
 
-    def test_missing_rblang_and_lists(self) -> None:
+    def test_missing_raelog_and_lists(self) -> None:
         src = KnowledgeMapSource.from_dict({}, km_id="k")
-        assert src.rblang == ""
+        assert src.raelog == ""
         assert src.concepts == []
         assert src.relationships == []
 
@@ -2832,7 +2832,7 @@ class TestModelsThroughClient:
         assert fake.last.path == f"/analysis/file/{KM_ID}"
         assert isinstance(source, KnowledgeMapSource)
         assert source.km_id == KM_ID  # body has no id; falls back to the requested one
-        assert source.rblang == RBLANG
+        assert source.raelog == RBLANG
         assert [c["name"] for c in source.concepts] == ["Person", "Language"]
         assert [r["name"] for r in source.relationships] == ["speaks"]
 

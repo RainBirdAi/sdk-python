@@ -1988,8 +1988,8 @@ class TestKnowledgeMaps:
         source = client.get_map_source(KM_ID)
         assert isinstance(source, KnowledgeMapSource)
         assert source.km_id == KM_ID
-        assert source.rblang == RBLANG
-        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in source.rblang
+        assert source.raelog == RBLANG
+        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in source.raelog
         assert [c["name"] for c in source.concepts] == ["Person", "Language"]
         assert source.relationships == [
             {"name": "speaks", "subject": "Person", "object": "Language"}
@@ -2091,8 +2091,8 @@ class TestKnowledgeMaps:
             client.create_map("", RBLANG)
         assert fake.requests == []
 
-    def test_create_map_empty_rblang_raises(self, client: Rainbird, fake: FakeRainbird) -> None:
-        with pytest.raises(RainbirdConfigurationError, match="rblang"):
+    def test_create_map_empty_raelog_raises(self, client: Rainbird, fake: FakeRainbird) -> None:
+        with pytest.raises(RainbirdConfigurationError, match="raelog"):
             client.create_map("x", "  ")
         assert fake.requests == []
 
@@ -2501,8 +2501,8 @@ class TestReadme:
 
 
 class TestValidateRBLang:
-    def test_valid_rblang(self, client: Rainbird, fake: FakeRainbird) -> None:
-        result = client.validate_rblang(RBLANG)
+    def test_valid_raelog(self, client: Rainbird, fake: FakeRainbird) -> None:
+        result = client.validate_raelog(RBLANG)
         assert isinstance(result, ValidationResult)
         assert result.valid is True
         assert result.errors == []
@@ -2520,8 +2520,8 @@ class TestValidateRBLang:
         assert fake.last.json == {"rblang": RBLANG}
         assert fake.last.headers["version"] == "v1"
 
-    def test_invalid_rblang_is_returned_not_raised(self, client: Rainbird) -> None:
-        result = client.validate_rblang("<kb/>")
+    def test_invalid_raelog_is_returned_not_raised(self, client: Rainbird) -> None:
+        result = client.validate_raelog("<kb/>")
         assert result.valid is False
         assert [(e.message, e.line) for e in result.errors] == [("root element must be rbl:kb", 1)]
         assert result.warnings == []
@@ -2530,13 +2530,13 @@ class TestValidateRBLang:
     def test_body_without_valid_is_unexpected(self, client: Rainbird, fake: FakeRainbird) -> None:
         fake.fail_next(200, {"errors": []})
         with pytest.raises(UnexpectedResponseError, match="'valid'"):
-            client.validate_rblang(RBLANG)
+            client.validate_raelog(RBLANG)
 
-    def test_empty_rblang_raises_before_any_request(
+    def test_empty_raelog_raises_before_any_request(
         self, client: Rainbird, fake: FakeRainbird
     ) -> None:
-        with pytest.raises(RainbirdConfigurationError, match="rblang"):
-            client.validate_rblang("  ")
+        with pytest.raises(RainbirdConfigurationError, match="raelog"):
+            client.validate_raelog("  ")
         assert fake.requests == []
 
     def test_host_without_the_endpoint_is_not_found(
@@ -2544,14 +2544,14 @@ class TestValidateRBLang:
     ) -> None:
         fake.fail_next(404, "404 page not found")
         with pytest.raises(NotFoundError, match="404 page not found"):
-            client.validate_rblang(RBLANG)
+            client.validate_raelog(RBLANG)
 
     def test_oversized_body_is_request_too_large_and_not_retried(
         self, client: Rainbird, fake: FakeRainbird
     ) -> None:
         fake.fail_next(413, {"error": "request body is larger than 10 MB"})
         with pytest.raises(RequestTooLargeError) as info:
-            client.validate_rblang(RBLANG)
+            client.validate_raelog(RBLANG)
         assert info.value.status_code == 413
         assert info.value.message == "request body is larger than 10 MB"
         assert len(fake.calls("/validate")) == 1

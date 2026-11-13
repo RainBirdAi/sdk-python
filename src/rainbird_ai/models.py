@@ -23,6 +23,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from ._compat import renamed_argument, warn_renamed
 from .errors import NaturalLanguageError, UnexpectedResponseError
 
 __all__ = [
@@ -1128,25 +1129,53 @@ class ExplainResponse(_RawMixin):
 # ------------------------------------------------------------------ knowledge maps (undocumented)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class KnowledgeMapSource(_RawMixin):
-    """RBLang source and summary of a knowledge map (``GET /analysis/file/{kmID}``).
+    """Raelog source and summary of a knowledge map (``GET /analysis/file/{kmID}``).
 
-    This endpoint is not part of the public OpenAPI specification and may change.
+    ``raelog`` is the map's source (the API still calls it ``rblang``; ``raw`` keeps that key).
+    The deprecated ``rblang`` spelling still works, both as an attribute and as a constructor
+    keyword, with a :class:`DeprecationWarning`. This endpoint is not part of the public OpenAPI
+    specification and may change.
     """
 
     km_id: str
-    rblang: str
+    raelog: str
     concepts: list[Any] = field(default_factory=list)
     relationships: list[Any] = field(default_factory=list)
     raw: JSON = field(repr=False, default_factory=dict)
 
+    def __init__(
+        self,
+        km_id: str,
+        raelog: str | None = None,
+        concepts: list[Any] | None = None,
+        relationships: list[Any] | None = None,
+        raw: JSON | None = None,
+        *,
+        rblang: str | None = None,
+    ) -> None:
+        source = renamed_argument(raelog, rblang, new="raelog", old="rblang")
+        if source is None:
+            raise TypeError("KnowledgeMapSource() missing required argument: 'raelog'")
+        object.__setattr__(self, "km_id", km_id)
+        object.__setattr__(self, "raelog", source)
+        object.__setattr__(self, "concepts", [] if concepts is None else concepts)
+        object.__setattr__(self, "relationships", [] if relationships is None else relationships)
+        object.__setattr__(self, "raw", {} if raw is None else raw)
+
+    @property
+    def rblang(self) -> str:
+        """Deprecated alias of :attr:`raelog` (RBLang is now called Raelog)."""
+        warn_renamed("KnowledgeMapSource.rblang", "KnowledgeMapSource.raelog")
+        return self.raelog
+
     @classmethod
     def from_dict(cls, data: JSON, *, km_id: str = "") -> KnowledgeMapSource:
-        rblang = _get(data, "rblang", "rbl", "xml", default="")
+        source = _get(data, "raelog", "rblang", "rbl", "xml", default="")
         return cls(
             km_id=str(_get(data, "kmID", "kmid", "id", default=km_id) or km_id),
-            rblang=str(rblang or ""),
+            raelog=str(source or ""),
             concepts=list(_as_list(_get(data, "concepts"))),
             relationships=list(_as_list(_get(data, "rels", "relationships"))),
             raw=data,
@@ -1155,7 +1184,7 @@ class KnowledgeMapSource(_RawMixin):
 
 @dataclass(frozen=True)
 class CreateMapResult(_RawMixin):
-    """Result of ``POST /maps`` (create a knowledge map from RBLang).
+    """Result of ``POST /maps`` (create a knowledge map from Raelog).
 
     This endpoint is not part of the public OpenAPI specification and may change.
     ``km_id`` is the GUID to use with ``start()``; ``id`` is Rainbird's numeric id. ``name``
@@ -1530,11 +1559,11 @@ class ValidationMessage(_RawMixin):
 
 @dataclass(frozen=True)
 class ValidationResult(_RawMixin):
-    """Result of ``POST /validate`` (``validate_rblang()``): RBLang compiled, nothing stored.
+    """Result of ``POST /validate`` (``validate_raelog()``): Raelog compiled, nothing stored.
 
-    Invalid RBLang is a normal result (HTTP 200), so check :attr:`valid`. Compilation stops at
+    Invalid Raelog is a normal result (HTTP 200), so check :attr:`valid`. Compilation stops at
     the first error, so ``errors`` holds at most one entry, and warnings are reported only for
-    valid RBLang. This endpoint is not part of the public OpenAPI specification and may change.
+    valid Raelog. This endpoint is not part of the public OpenAPI specification and may change.
     """
 
     valid: bool

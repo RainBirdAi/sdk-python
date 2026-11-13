@@ -1914,7 +1914,7 @@ class TestMapGet:
         result = run("map", "get", KM_ID, "--out", str(target))
         assert result.code == 0, result.err
         assert target.read_text(encoding="utf-8") == RBLANG
-        assert result.out == f"wrote {len(RBLANG)} chars of RBLang to {target}\n"
+        assert result.out == f"wrote {len(RBLANG)} chars of Raelog to {target}\n"
 
     def test_json_output(self, run: Runner) -> None:
         result = run("--json", "map", "get", KM_ID)
@@ -2012,7 +2012,7 @@ class TestMapCreate:
         path.write_text("", encoding="utf-8")
         result = run("map", "create", "--name", "Empty", "--file", str(path))
         assert result.code == 1
-        assert "rblang must not be empty" in result.err
+        assert "raelog must not be empty" in result.err
         assert fake.requests == []
 
     def test_missing_file_exits_1(self, run: Runner, fake: FakeRainbird, tmp_path: Path) -> None:

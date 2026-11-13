@@ -23,6 +23,7 @@ import httpx
 
 from . import _ops
 from ._answers import SKIP, build_answers, build_skip, normalize_answers, normalize_facts
+from ._compat import renamed_argument, warn_renamed
 from ._http import (
     ENV_KM_ID,
     UNSET,
@@ -252,15 +253,21 @@ class AsyncRainbird:
     # -- knowledge maps (undocumented endpoints) ---------------------------------------
 
     async def get_map_source(self, km_id: str) -> KnowledgeMapSource:
-        """RBLang source via ``GET /analysis/file/{kmID}`` (undocumented endpoint)."""
+        """Raelog source via ``GET /analysis/file/{kmID}`` (undocumented endpoint)."""
         result: KnowledgeMapSource = await self._send(_ops.map_source(km_id))
         return result
 
     async def create_map(
-        self, name: str, rblang: str, description: str | None = None
+        self,
+        name: str,
+        raelog: str | None = None,
+        description: str | None = None,
+        *,
+        rblang: str | None = None,
     ) -> CreateMapResult:
         """Async version of :meth:`rainbird_ai.Rainbird.create_map` (undocumented endpoint)."""
-        result: CreateMapResult = await self._send(_ops.create_map(name, rblang, description))
+        source = renamed_argument(raelog, rblang, new="raelog", old="rblang")
+        result: CreateMapResult = await self._send(_ops.create_map(name, source or "", description))
         return result
 
     # -- knowledge map tests, readme and validation (undocumented endpoints) -----------
@@ -312,10 +319,15 @@ class AsyncRainbird:
         result: ReadmeAdded = await self._send(_ops.add_readme(km_id, readme))
         return result
 
-    async def validate_rblang(self, rblang: str) -> ValidationResult:
-        """Async version of :meth:`rainbird_ai.Rainbird.validate_rblang` (undocumented endpoint)."""
-        result: ValidationResult = await self._send(_ops.validate_rblang(rblang))
+    async def validate_raelog(self, raelog: str) -> ValidationResult:
+        """Async version of :meth:`rainbird_ai.Rainbird.validate_raelog` (undocumented endpoint)."""
+        result: ValidationResult = await self._send(_ops.validate_raelog(raelog))
         return result
+
+    async def validate_rblang(self, rblang: str) -> ValidationResult:
+        """Deprecated alias of :meth:`validate_raelog`; emits a :class:`DeprecationWarning`."""
+        warn_renamed("AsyncRainbird.validate_rblang()", "AsyncRainbird.validate_raelog()")
+        return await self.validate_raelog(rblang)
 
 
 class AsyncSession:
