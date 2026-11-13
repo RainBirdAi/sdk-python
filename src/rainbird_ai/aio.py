@@ -23,7 +23,7 @@ import httpx
 
 from . import _ops
 from ._answers import SKIP, build_answers, build_skip, normalize_answers, normalize_facts
-from ._compat import V1_EVIDENCE_WARNING, renamed_argument, warn_deprecated, warn_renamed
+from ._compat import renamed_argument, warn_renamed
 from ._http import (
     ENV_KM_ID,
     UNSET,
@@ -255,8 +255,6 @@ class AsyncRainbird:
         studio_url: str | None = None,
     ) -> str:
         """Same as :meth:`rainbird_ai.Rainbird.evidence_url` (no request is made)."""
-        if studio_url and not viewer_url:  # both: _evidence_link raises instead
-            warn_deprecated(V1_EVIDENCE_WARNING)
         return _evidence_link(
             self.config.base_url,
             session_id,
@@ -576,8 +574,6 @@ class AsyncSession:
         See :meth:`rainbird_ai.Rainbird.evidence_url`; the deprecated ``studio_url`` builds the
         retiring v1 link and emits a :class:`DeprecationWarning`.
         """
-        if studio_url and not viewer_url:  # both: _evidence_link raises instead
-            warn_deprecated(V1_EVIDENCE_WARNING)
         return _evidence_link(
             self.client.config.base_url,
             self.id,

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import quote
 
-from ._compat import renamed_argument, warn_renamed
+from ._compat import V1_EVIDENCE_WARNING, renamed_argument, warn_deprecated, warn_renamed
 from .errors import NaturalLanguageError, RainbirdConfigurationError, UnexpectedResponseError
 
 __all__ = [
@@ -235,12 +235,17 @@ def _evidence_link(
 
     The default is the Evidence Tree v2 viewer (``{viewer}/?id=...&api=...&sid=...``, viewer
     :data:`EVIDENCE_VIEWER_URL` unless ``viewer_url`` is given). A non-empty ``studio_url`` builds
-    the retiring v1 link in Studio instead (``{studio}/evidence?id=...``); the public
-    ``evidence_url()`` methods warn about that. Each value is URL-encoded, keeping ``:`` and ``/``
-    readable, so a fact ID or URL can never add or change query parameters.
+    the retiring v1 link in Studio instead (``{studio}/evidence?id=...``) and emits a
+    :class:`DeprecationWarning`; it is meant to be called straight from a public
+    ``evidence_url()`` method, so the warning names that method's caller. Each value is
+    URL-encoded, keeping ``:`` and ``/`` readable, so a fact ID or URL can never add or change
+    query parameters.
     """
     if viewer_url and studio_url:
         raise RainbirdConfigurationError("pass viewer_url or the deprecated studio_url, not both")
+    if studio_url:
+        # 1 = warn_deprecated, 2 = here, 3 = the public evidence_url(), 4 = its caller.
+        warn_deprecated(V1_EVIDENCE_WARNING, stacklevel=4)
     query = "&".join(
         f"{key}={quote(str(value), safe=':/')}"
         for key, value in (("id", fact_id), ("api", api_url), ("sid", session_id))
