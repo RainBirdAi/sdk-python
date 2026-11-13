@@ -142,6 +142,16 @@ def is_retryable_transport_error(exc: httpx.HTTPError) -> bool:
     )
 
 
+def encode_json(value: Any) -> bytes:
+    """``value`` as a compact UTF-8 JSON request body (no NaN or infinity).
+
+    Used where the SDK must know a body's exact size before sending it (inject batches): the
+    bytes measured are the bytes sent, whatever encoding a future httpx would pick for ``json=``.
+    Raises ``TypeError``/``ValueError`` for values JSON cannot represent.
+    """
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
 @dataclass(frozen=True)
 class Request(Generic[T]):
     """A fully described API call plus how to turn its response into ``T``.
@@ -161,6 +171,7 @@ class Request(Generic[T]):
     headers: Mapping[str, str] = field(default_factory=dict)
     accept: str = "application/json"
     timeout: float | Unset | None = UNSET
+    content: bytes | None = None  # a pre-encoded body (see encode_json); then json stays None
 
     def with_headers(self, extra: Mapping[str, str]) -> Request[T]:
         """Copy of this request with ``extra`` headers merged in (case-insensitively)."""
@@ -556,6 +567,14 @@ def text_body(response: httpx.Response) -> str:
     return response.text.strip()
 
 
+AsyncLock = anyio.Lock
+
+
+def async_lock() -> anyio.Lock:
+    """A new ``anyio.Lock`` (anyio is imported only by this module)."""
+    return anyio.Lock()
+
+
 async def async_sleep(seconds: float) -> None:
     """``anyio.sleep``, for the async clients' polling (anyio is imported only by this module)."""
     await anyio.sleep(seconds)
@@ -583,6 +602,8 @@ class _BaseTransport:
             "json": request.json,
             "headers": headers,
         }
+        if request.content is not None:
+            kwargs["content"] = request.content
         if self.config.timeout_explicit:
             if not self._owns_client:
                 kwargs["timeout"] = self.config.timeout

@@ -23,9 +23,7 @@ import httpx
 
 from . import _ops
 from ._answers import (
-    MAX_INJECT_BYTES,
     SKIP,
-    batch_facts,
     build_answers,
     build_skip,
     normalize_answers,
@@ -35,11 +33,13 @@ from ._compat import renamed_argument, warn_renamed
 from ._http import (
     ENV_KM_ID,
     UNSET,
+    AsyncLock,
     AsyncTransport,
     ClientConfig,
     Request,
     RetryPolicy,
     Unset,
+    async_lock,
     async_sleep,
 )
 from .client import (
@@ -390,6 +390,7 @@ class AsyncSession:
         self.context_id = context_id
         self.start_response = start_response
         self.last_response: QueryResponse | None = None
+        self._inject_lock: AsyncLock | None = None
 
     def __repr__(self) -> str:
         return f"AsyncSession(id={self.id!r}, km_id={self.km_id!r})"
@@ -432,14 +433,16 @@ class AsyncSession:
         headers: Mapping[str, str] | None = None,
     ) -> InjectResponse:
         """Async version of :meth:`rainbird_ai.Session.inject`: the same 100 KB batches, sent one
-        at a time and in order. Do not ``asyncio.gather`` injects on one session; parallel
-        injects into a session overwrite each other."""
-        payload = normalize_facts(facts)
-        if batch_size is not None and batch_size < 1:
-            raise RainbirdConfigurationError("batch_size must be at least 1")
+        at a time and in order. Concurrent ``inject()`` calls on the same ``AsyncSession`` (for
+        example under ``asyncio.gather``) wait for each other instead of interleaving, because
+        parallel injects into one session overwrite each other."""
+        requests = _ops.inject_batches(self.id, normalize_facts(facts), batch_size=batch_size)
+        if self._inject_lock is None:  # created on first use, inside the event loop
+            self._inject_lock = async_lock()
         response: InjectResponse | None = None
-        for batch in batch_facts(payload, max_bytes=MAX_INJECT_BYTES, max_count=batch_size):
-            response = await self._send(_ops.inject(self.id, batch), headers)
+        async with self._inject_lock:
+            for request in requests:
+                response = await self._send(request, headers)
         assert response is not None
         return response
 

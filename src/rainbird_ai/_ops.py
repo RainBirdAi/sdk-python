@@ -19,6 +19,7 @@ from ._http import (
     NL_VERSION,
     Request,
     clean_key,
+    encode_json,
     extract_error_messages,
     json_body,
     path_segment,
@@ -122,13 +123,68 @@ def start(
     )
 
 
-def inject(session_id: str, facts: list[dict[str, Any]]) -> Request[InjectResponse]:
-    return Request(
-        method="POST",
-        path=f"{path_segment(session_id, 'session_id')}/inject",
-        json=facts,
-        parse=lambda r: InjectResponse.from_dict(_object(r)),
-    )
+MAX_INJECT_BYTES = 100_000
+"""Largest ``POST /{sessionID}/inject`` body the SDK sends, in bytes.
+
+Rainbird documents a 100 KB limit per inject request (about 1,000 short facts) and asks for
+batches to be sent one at a time, because parallel injects into one session overwrite each other.
+"""
+
+
+def _pack(pieces: list[bytes], max_bytes: int, max_count: int | None) -> list[bytes]:
+    """Greedily join encoded facts into JSON array bodies of at most ``max_bytes`` each."""
+    bodies: list[bytes] = []
+    batch: list[bytes] = []
+    size = 2  # "[" and "]"
+    for piece in pieces:
+        grown = size + len(piece) + (1 if batch else 0)  # a "," before every fact but the first
+        if batch and (grown > max_bytes or (max_count is not None and len(batch) >= max_count)):
+            bodies.append(b"[" + b",".join(batch) + b"]")
+            batch, grown = [], 2 + len(piece)
+        batch.append(piece)
+        size = grown
+    if batch:
+        bodies.append(b"[" + b",".join(batch) + b"]")
+    return bodies
+
+
+def inject_batches(
+    session_id: str, facts: list[dict[str, Any]], *, batch_size: int | None = None
+) -> list[Request[InjectResponse]]:
+    """``POST /{sessionID}/inject`` requests for ``facts``, in order, to be sent one at a time.
+
+    Each body is the facts' JSON array, encoded once here (so its size is exact) and at most
+    :data:`MAX_INJECT_BYTES` long; ``batch_size`` also caps the facts per request. Everything is
+    checked before a request exists, so a call either sends all of its batches or none: a fact
+    that cannot be encoded, or one that alone exceeds the limit, raises
+    :class:`~rainbird_ai.InvalidFactError` and ``batch_size < 1``
+    :class:`~rainbird_ai.RainbirdConfigurationError`.
+    """
+    if batch_size is not None and batch_size < 1:
+        raise RainbirdConfigurationError("batch_size must be at least 1")
+    pieces: list[bytes] = []
+    for index, fact in enumerate(facts):
+        try:
+            piece = encode_json(fact)
+        except (TypeError, ValueError) as exc:
+            raise InvalidFactError(f"fact {index} cannot be sent as JSON: {exc}") from None
+        if len(piece) + 2 > MAX_INJECT_BYTES:
+            raise InvalidFactError(
+                f"fact {index} is {len(piece):,} bytes as JSON, more than the {MAX_INJECT_BYTES:,}"
+                " bytes an inject request may carry; nothing was sent"
+            )
+        pieces.append(piece)
+    path = f"{path_segment(session_id, 'session_id')}/inject"
+    return [
+        Request(
+            method="POST",
+            path=path,
+            content=body,
+            headers={"Content-Type": "application/json"},
+            parse=lambda r: InjectResponse.from_dict(_object(r)),
+        )
+        for body in _pack(pieces, MAX_INJECT_BYTES, batch_size)
+    ]
 
 
 def query_body(relationship: str, *, subject: Any = None, object: Any = None) -> dict[str, Any]:

@@ -22,6 +22,7 @@ import pytest
 
 import rainbird_ai
 from rainbird_ai import (
+    MAX_INJECT_BYTES,
     NO_RETRY,
     SKIP,
     Answer,
@@ -72,9 +73,8 @@ from rainbird_ai import (
     ValidationResult,
 )
 from rainbird_ai import aio as aio_module
-from rainbird_ai._answers import MAX_INJECT_BYTES
 from rainbird_ai.aio import AsyncRainbird, AsyncSession, async_engine_version
-from rainbird_ai.client import MAX_INJECT_BATCH, Rainbird, Session, engine_version
+from rainbird_ai.client import Rainbird, Session, engine_version
 from tests.conftest import (
     API_KEY,
     BASE_URL,
@@ -2549,7 +2549,6 @@ class TestSyncAsyncParity:
         sync_default = inspect.signature(Session.inject).parameters["batch_size"].default
         async_default = inspect.signature(AsyncSession.inject).parameters["batch_size"].default
         assert sync_default is async_default is None  # batches are sized by bytes
-        assert MAX_INJECT_BATCH == 250  # the old count default stays importable
 
     def test_module_exports(self) -> None:
         assert aio_module.__all__ == [

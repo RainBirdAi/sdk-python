@@ -226,8 +226,10 @@ response.ok   # True when the API replied {"result": "OK"}
 Rainbird accepts at most 100 KB per inject request (about 1,000 short facts), so long lists are
 split automatically into requests whose JSON body stays within that limit, sent one at a time and
 in order; `batch_size=` also caps the number of facts per request. The last request's
-`InjectResponse` is returned. If a later request fails, the facts sent before it are already in
-the session. A single fact bigger than the limit is sent on its own.
+`InjectResponse` is returned. Every fact is checked before the first request, so a fact that is
+malformed or too big for a request on its own (`rainbird_ai.MAX_INJECT_BYTES`) raises
+`InvalidFactError` and nothing is sent; if the server rejects a later request, the facts sent
+before it are already in the session. `metadata` must be plain JSON.
 Malformed facts are rejected before anything is sent: `InvalidFactError` for a missing or unknown
 key, a `metadata` that is not a dict, a certainty outside 0-100 or an empty list;
 `InvalidAnswerError` for an unsupported object value (`None`, a dict, a list, NaN or infinity).
@@ -351,9 +353,11 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Running several sessions concurrently is fine (`asyncio.gather` over different sessions). Do not
-send concurrent `inject()` calls to the **same** session: parallel injects into one session
-overwrite each other. `inject()` already sends its batches one at a time.
+Running several sessions concurrently is fine (`asyncio.gather` over different sessions).
+Parallel injects into **one** session overwrite each other on the server, so concurrent
+`inject()` calls on the same `AsyncSession` wait for each other, and each sends its batches one
+at a time. Two `AsyncSession` objects for the same session id (for example from `resume()`) do
+not share that lock, so keep one per session.
 
 ## Configuration
 

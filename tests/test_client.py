@@ -20,6 +20,7 @@ import pytest
 import rainbird_ai
 import rainbird_ai._http as http_mod
 from rainbird_ai import (
+    MAX_INJECT_BYTES,
     NO_RETRY,
     SKIP,
     UNSET,
@@ -74,7 +75,6 @@ from rainbird_ai import (
     engine_version,
 )
 from rainbird_ai import client as client_module
-from rainbird_ai._answers import MAX_INJECT_BYTES
 from tests.conftest import (
     API_KEY,
     BASE_URL,
@@ -566,15 +566,13 @@ class TestInject:
         session.inject([("s", "rel", i) for i in range(600)], batch_size=250)
         assert [len(c.json) for c in fake.calls("/inject")] == [250, 250, 100]
 
-    def test_a_fact_over_the_limit_is_sent_on_its_own(
+    def test_a_fact_over_the_limit_is_refused_before_anything_is_sent(
         self, session: Session, fake: FakeRainbird
     ) -> None:
-        session.inject([("a", "rel", "o"), ("big", "rel", "x" * MAX_INJECT_BYTES), ("b", "rel", 1)])
-        assert [[f["subject"] for f in c.json] for c in fake.calls("/inject")] == [
-            ["a"],
-            ["big"],
-            ["b"],
-        ]
+        facts = [("a", "rel", "o"), ("big", "rel", "x" * MAX_INJECT_BYTES), ("b", "rel", 1)]
+        with pytest.raises(InvalidFactError, match="fact 1 is .* nothing was sent"):
+            session.inject(facts)
+        assert fake.calls("/inject") == []
 
     def test_a_failed_batch_stops_the_rest(self, session: Session, fake: FakeRainbird) -> None:
         facts = [(f"s{i}", "rel", "x" * 1000) for i in range(300)]  # about 3 batches

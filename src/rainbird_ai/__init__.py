@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from ._answers import SKIP, build_answers, build_skip
 from ._http import DEFAULT_BASE_URL, ENGINE_BETA, ENGINE_CORE, NO_RETRY, UNSET, RetryPolicy
+from ._ops import MAX_INJECT_BYTES
 from ._version import __version__
 from .aio import AsyncAnswerer, AsyncRainbird, AsyncSession, async_engine_version
 from .client import Answerer, Rainbird, Session, engine_version
@@ -104,6 +105,7 @@ __all__ = [
     "ENGINE_BETA",
     "ENGINE_CORE",
     "EVIDENCE_VIEWER_URL",
+    "MAX_INJECT_BYTES",
     "NO_RETRY",
     "SKIP",
     "UNSET",
