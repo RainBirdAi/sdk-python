@@ -1,8 +1,9 @@
 """Query, then show why the best result holds using its evidence tree.
 
-Every ``ResultItem`` carries a ``fact_id``. ``session.evidence_tree(fact_id)`` fetches its
+Every ``ResultItem`` carries a ``fact_id``. ``session.evidence_tree(fact_id)`` returns its
 evidence node and, breadth-first, every node its conditions (and expression functions) refer
-to, each once and root first. This script re-nests them like ``rainbird evidence --tree``
+to, each once and root first; it usually needs a single ``?full=true`` request for all of them.
+This script re-nests them like ``rainbird evidence --tree``
 (fetched conditions become child nodes, the rest ``- ...`` lines) and prints the Evidence Tree link.
 
 Environment variables:

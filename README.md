@@ -251,12 +251,26 @@ if node.is_inferred:
         print(cond)                               #   .impact/.fact_id) or ExpressionCondition (.text/.value/.was_met)
 node.child_fact_ids                               # fact IDs one level down
 
-tree = session.evidence_tree(fact_id, max_depth=2, evidence_key="...")  # breadth-first, root first
+tree = session.evidence_tree(fact_id)              # every node, root first, breadth-first
+tree = session.evidence_tree(fact_id, max_depth=2, evidence_key="...")  # only two levels down
 for node in session.iter_evidence_tree(fact_id):  # lazy variant, one request per node
     ...
+
+root = session.evidence(fact_id, full=True)       # the whole tree nested in one response
+for cond in root.rule.relationship_conditions:
+    cond.evidence                                 # the condition fact's own Evidence (nested), or
+    cond.repeated, cond.evidence_error            #   True if expanded elsewhere / why there is none
 session.evidence_url(fact_id)
 # https://evidence.raelog.ai/?id=<factID>&api=https://api.rainbird.ai&sid=<sessionID>
 ```
+
+`evidence_tree()` asks for the whole tree in one request (`?full=true`, engine 4.123.0 and later)
+and fetches only the facts that response does not expand, such as facts used inside expression
+functions, so it returns exactly the list a node-by-node walk would, usually in one request. It
+falls back to walking node by node when the tree is over 8 MiB (the server answers 413), too deep
+to parse, or the engine ignores `full`. Pass `full=False`, or a `max_depth`, to walk node by node;
+`iter_evidence_tree()` always does, so stopping early saves requests. `evidence(..., full=True)`
+gives you the nested response itself (`RequestTooLargeError` over 8 MiB).
 
 `evidence_url()` builds a link to the Evidence Tree v2 viewer (`rainbird_ai.EVIDENCE_VIEWER_URL`,
 `https://evidence.raelog.ai`) and sends no request. The viewer loads the evidence from the API host
@@ -517,6 +531,8 @@ so that key stays in request bodies and in `.raw`. The old spellings (`source.rb
 source = rb.get_map_source("KM_ID")     # GET /analysis/file/{kmID}
 source.raelog                           # the Raelog XML
 source.concepts, source.relationships   # saved Studio data; may be empty for maps created by API
+rb.get_map_source("KM_ID", filter="raelog")              # only the source (skips the Studio data)
+rb.get_map_source("KM_ID", filter=["concepts", "relationships"])  # .raelog is then ""
 
 raelog = """<?xml version="1.0" encoding="UTF-8"?>
 <rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">

@@ -7,6 +7,7 @@ SDK end to end without network access. Tests script the decision flow with
 
 from __future__ import annotations
 
+import copy
 import json
 import uuid
 from collections import deque
@@ -474,6 +475,7 @@ class Recorded:
     headers: dict[str, str]
     params: dict[str, str]
     json: Any
+    query: str = ""  # the raw query string, to see repeated parameters (filter=a&filter=b)
 
 
 @dataclass
@@ -495,6 +497,8 @@ class FakeRainbird:
     test_runs: dict[str, str] = field(default_factory=dict)  # runID -> kmID
     run_bodies: deque[Any] = field(default_factory=deque)  # scripted GET /runs/{runID} bodies
     readmes: dict[str, str] = field(default_factory=dict)  # kmID -> draft readme
+    supports_full_evidence: bool = True  # False: ignore ?full=true like an engine before 4.123.0
+    full_evidence_too_large: bool = False  # True: ?full=true answers 413 like a tree over 8 MiB
     drafts: dict[str, str] = field(default_factory=dict)  # kmID -> draft Raelog after update
     map_versions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # kmID -> saved
     live_versions: dict[str, int] = field(default_factory=dict)  # kmID -> live version number
@@ -555,6 +559,7 @@ class FakeRainbird:
             headers={k.lower(): v for k, v in request.headers.items()},
             params=dict(request.url.params),
             json=body,
+            query=request.url.query.decode(),
         )
         self.requests.append(rec)
 
@@ -678,6 +683,16 @@ class FakeRainbird:
             ) or self.evidence.get(fact_id)
             if node is None:
                 return httpx.Response(404, json={"err": ["Fact not found"]}, request=request)
+            if request.url.params.get("full") == "true" and self.supports_full_evidence:
+                if self.full_evidence_too_large:
+                    return httpx.Response(
+                        413,
+                        json={
+                            "error": "evidence tree is too large to return; request it without full"
+                        },
+                        request=request,
+                    )
+                return httpx.Response(200, json=self._nested_evidence(node), request=request)
             return httpx.Response(200, json=node, request=request)
         if kind == "interactions":
             if (
@@ -730,7 +745,7 @@ class FakeRainbird:
                     if draft is None
                     else {**self.map_source_body, "rblang": draft}
                 )
-                return httpx.Response(200, json=out, request=request)
+                return httpx.Response(200, json=self._filtered(out, request), request=request)
             saved = self.map_versions.get(km_id, [])
             if number > len(saved):
                 return httpx.Response(404, json={"error": "Can't find Version"}, request=request)
@@ -738,6 +753,37 @@ class FakeRainbird:
                 200, json={"rblang": saved[number - 1]["rblang"]}, request=request
             )
         return httpx.Response(404, json={"err": ["Unknown analysis route"]}, request=request)
+
+    @staticmethod
+    def _filtered(body: Any, request: httpx.Request) -> Any:
+        """``filter=`` of ``/analysis/file`` as engine-router applies it: exact names, repeated."""
+        filters = request.url.params.get_list("filter")
+        if not filters or not isinstance(body, dict):
+            return body
+        keys = {"concepts": "concepts", "relationships": "rels", "rblang": "rblang"}
+        return {keys[f]: body[keys[f]] for f in filters if f in keys and keys[f] in body}
+
+    def _nested_evidence(self, root: dict[str, Any]) -> dict[str, Any]:
+        """``?full=true`` like engine-router's nestEvidence: depth first, each fact expanded once,
+        later mentions ``repeated``, unknown facts ``evidenceError``, ``WA:XX`` facts skipped."""
+        seen = {root["factID"]}
+
+        def nest(node: dict[str, Any]) -> dict[str, Any]:
+            node = copy.deepcopy(node)
+            for condition in (node.get("rule") or {}).get("conditions", []):
+                fact_id = condition.get("factID") or ""
+                if not fact_id or fact_id.startswith("WA:XX"):
+                    continue
+                if fact_id in seen:
+                    condition["repeated"] = True
+                elif fact_id not in self.evidence:
+                    condition["evidenceError"] = "fact not found"
+                else:
+                    seen.add(fact_id)
+                    condition["evidence"] = nest(self.evidence[fact_id])
+            return node
+
+        return nest(root)
 
     def _known_maps(self) -> set[str]:
         return {KM_ID, str((self.map_create_body or {}).get("kmID", ""))}

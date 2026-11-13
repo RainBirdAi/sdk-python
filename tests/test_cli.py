@@ -1540,12 +1540,13 @@ class TestEvidence:
         assert result.code == 0
         assert result.out == f"Tom lives in Germany (100%)  [injection]  {leaf}\n"
 
-    def test_tree_fetches_every_node(self, run: Runner, fake: FakeRainbird) -> None:
+    def test_tree_comes_from_one_full_request(self, run: Runner, fake: FakeRainbird) -> None:
         result = run("evidence", "--session", SID, "--fact-id", ROOT_FACT_ID, "--tree")
 
         assert result.code == 0, result.err
-        fetched = [r.path.split("/")[3] for r in fake.calls("/analysis/evidence/")]
-        assert fetched == [ROOT_FACT_ID, *LEAF_FACT_IDS]
+        calls = fake.calls("/analysis/evidence/")
+        assert [r.path.split("/")[3] for r in calls] == [ROOT_FACT_ID]
+        assert calls[0].params == {"full": "true"}
         lines = result.out.splitlines()
         fact_lines = [line for line in lines if not line.lstrip().startswith("- ")]
         assert [line.strip() for line in fact_lines] == [
@@ -2168,13 +2169,22 @@ class TestMapLifecycle:
         result = run("map", "get", KM_ID, "--version", given)
         assert result.code == 0, result.err
         assert result.out == RBLANG + "\n"
-        assert fake.last.params == {"version": sent}
+        assert fake.last.params == {"version": sent, "filter": "rblang"}  # text mode: Raelog only
 
     def test_map_get_numbered_version(self, run: Runner, fake: FakeRainbird) -> None:
         assert run("map", "save-version", KM_ID).code == 0
         result = run("map", "get", KM_ID, "--version", "1")
         assert result.code == 0, result.err
-        assert fake.last.params == {"version": "1"}
+        assert fake.last.params == {"version": "1", "filter": "rblang"}
+
+    def test_map_get_json_fetches_every_part(self, run: Runner, fake: FakeRainbird) -> None:
+        result = run("--json", "map", "get", KM_ID)
+        assert result.code == 0, result.err
+        assert fake.last.query == ""
+        assert set(result.json) == {"concepts", "rels", "rblang"}
+        result = run("map", "get", KM_ID)
+        assert fake.last.query == "filter=rblang"
+        assert result.out == RBLANG + "\n"
 
     @pytest.mark.parametrize("bad", ["\u00b2", "-1", "1.5"])
     def test_map_get_odd_versions_are_usage_errors_not_tracebacks(
@@ -2748,7 +2758,7 @@ class TestDecide:
         assert "evidence tree:" in result.out
         assert f"Tom speaks German (75%)  [rule]  {ROOT_FACT_ID}" in result.out
         assert "  Tom lives in Germany (100%)  [injection]" in result.out
-        assert len(fake.calls("/analysis/evidence/")) == 3
+        assert len(fake.calls("/analysis/evidence/")) == 1  # one ?full=true request
 
     def test_evidence_root_json_and_max_depth(self, run: Runner, fake: FakeRainbird) -> None:
         fake.queue_result(RESULT_ITEM)

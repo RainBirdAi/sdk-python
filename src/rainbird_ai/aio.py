@@ -48,7 +48,13 @@ from .client import (
     _final_run,
     _poll_delay,
 )
-from .errors import NoPendingQuestionError, RainbirdConfigurationError, RainbirdError
+from .errors import (
+    NoPendingQuestionError,
+    RainbirdConfigurationError,
+    RainbirdError,
+    RequestTooLargeError,
+    UnexpectedResponseError,
+)
 from .models import (
     Answer,
     CreateMapResult,
@@ -247,11 +253,11 @@ class AsyncRainbird:
     # -- evidence ----------------------------------------------------------------------
 
     async def evidence(
-        self, session_id: str, fact_id: str, *, evidence_key: str | None = None
+        self, session_id: str, fact_id: str, *, evidence_key: str | None = None, full: bool = False
     ) -> Evidence:
         """Async version of :meth:`rainbird_ai.Rainbird.evidence`."""
         key = evidence_key if evidence_key is not None else self.config.evidence_key
-        result: Evidence = await self._send(_ops.evidence(fact_id, session_id, key))
+        result: Evidence = await self._send(_ops.evidence(fact_id, session_id, key, full=full))
         return result
 
     def evidence_url(
@@ -274,10 +280,14 @@ class AsyncRainbird:
     # -- knowledge maps (get_map_source is in the OpenAPI spec, create_map is not) --------
 
     async def get_map_source(
-        self, km_id: str, *, version: int | str | None = None
+        self,
+        km_id: str,
+        *,
+        version: int | str | None = None,
+        filter: str | Iterable[str] | None = None,
     ) -> KnowledgeMapSource:
         """Async version of :meth:`rainbird_ai.Rainbird.get_map_source`."""
-        result: KnowledgeMapSource = await self._send(_ops.map_source(km_id, version))
+        result: KnowledgeMapSource = await self._send(_ops.map_source(km_id, version, filter))
         return result
 
     async def create_map(
@@ -554,9 +564,11 @@ class AsyncSession:
 
     # -- evidence & analysis -----------------------------------------------------------
 
-    async def evidence(self, fact_id: str, *, evidence_key: str | None = None) -> Evidence:
+    async def evidence(
+        self, fact_id: str, *, evidence_key: str | None = None, full: bool = False
+    ) -> Evidence:
         """Async version of :meth:`rainbird_ai.Session.evidence`."""
-        return await self.client.evidence(self.id, fact_id, evidence_key=evidence_key)
+        return await self.client.evidence(self.id, fact_id, evidence_key=evidence_key, full=full)
 
     async def evidence_tree(
         self,
@@ -564,14 +576,12 @@ class AsyncSession:
         *,
         max_depth: int | None = None,
         evidence_key: str | None = None,
+        full: bool = True,
     ) -> list[Evidence]:
-        """Async version of :meth:`rainbird_ai.Session.evidence_tree`."""
-        return [
-            node
-            async for node in self.iter_evidence_tree(
-                fact_id, max_depth=max_depth, evidence_key=evidence_key
-            )
-        ]
+        """Async version of :meth:`rainbird_ai.Session.evidence_tree` (one ``?full=true``
+        request by default, with the same fallbacks)."""
+        cache = await self._full_tree(fact_id, evidence_key) if full and max_depth is None else {}
+        return [node async for node in self._walk_evidence(fact_id, max_depth, evidence_key, cache)]
 
     async def iter_evidence_tree(
         self,
@@ -580,7 +590,27 @@ class AsyncSession:
         max_depth: int | None = None,
         evidence_key: str | None = None,
     ) -> AsyncIterator[Evidence]:
-        """Async generator version of :meth:`evidence_tree`."""
+        """Async generator version of :meth:`iter_evidence_tree` (one request per node)."""
+        async for node in self._walk_evidence(fact_id, max_depth, evidence_key, {}):
+            yield node
+
+    async def _full_tree(self, fact_id: str, evidence_key: str | None) -> dict[str, Evidence]:
+        key = evidence_key if evidence_key is not None else self.client.config.evidence_key
+        try:
+            index: dict[str, Evidence] = await self._send(
+                _ops.evidence_index(fact_id, self.id, key)
+            )
+        except (RequestTooLargeError, UnexpectedResponseError):
+            return {}  # over 8 MiB (413) or too deep to parse
+        return index
+
+    async def _walk_evidence(
+        self,
+        fact_id: str,
+        max_depth: int | None,
+        evidence_key: str | None,
+        cache: Mapping[str, Evidence],
+    ) -> AsyncIterator[Evidence]:
         seen: set[str] = set()
         frontier: list[tuple[str, int]] = [(fact_id, 0)]
         while frontier:
@@ -588,7 +618,7 @@ class AsyncSession:
             if current in seen:
                 continue
             seen.add(current)
-            node = await self.evidence(current, evidence_key=evidence_key)
+            node = cache.get(current) or await self.evidence(current, evidence_key=evidence_key)
             yield node
             if max_depth is not None and depth >= max_depth:
                 continue

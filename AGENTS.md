@@ -142,9 +142,9 @@ synchronous; `iter_evidence_tree()` returns an `AsyncIterator` (`async for`).
 - `resume(session_id, *, km_id=None) -> Session` - attach to an existing session id; no request; `pending` is `None` until you query.
 - `decide(relationship, *, km_id=None, subject=None, object=None, facts=None, answerer=None, max_questions=100, evidence="none", evidence_depth=None, evidence_key=None, use_draft=None, version=None, context_id=None) -> Decision` - one-shot: `start()` (+ `inject(facts)` when given) + `query()`; with `answerer` the questions are answered via `run()`. `evidence="root"|"tree"` also fetches the best result's evidence (needs the evidence key; one request per node). Never raises for a question or an empty result: read `Decision.status` (section 9b).
 - `version() -> str` - `GET /version`, engine semver such as `"4.89.0"`. Needs a configured client (so an API key); the endpoint itself is public, use module-level `engine_version()` when you have no key.
-- `evidence(session_id, fact_id, *, evidence_key=None) -> Evidence` - session-independent evidence lookup.
+- `evidence(session_id, fact_id, *, evidence_key=None, full=False) -> Evidence` - session-independent evidence lookup; `full=True` sends `?full=true` (engine 4.123.0+) and nests the whole tree in the conditions (`Condition.evidence`/`repeated`/`evidence_error`); over 8 MiB -> 413 `RequestTooLargeError`, too deep to parse -> `UnexpectedResponseError`.
 - `evidence_url(session_id, fact_id, *, viewer_url=None, studio_url=None) -> str` - no request; `https://evidence.raelog.ai/?id={factID}&api={base_url}&sid={sid}` (Evidence Tree v2 viewer, `EVIDENCE_VIEWER_URL`; values URL-encoded; `viewer_url` replaces the viewer). `studio_url` is deprecated: it builds the retiring v1 link `{studio}/evidence?...` and emits `DeprecationWarning`; passing both raises `RainbirdConfigurationError`.
-- `get_map_source(km_id, *, version=None) -> KnowledgeMapSource` - `GET /analysis/file/{kmID}` (in the OpenAPI spec since November 2026; `version`: `"auto"`, `"draft"` or a number; details in section 12).
+- `get_map_source(km_id, *, version=None, filter=None) -> KnowledgeMapSource` - `GET /analysis/file/{kmID}` (in the OpenAPI spec since November 2026; `version`: `"auto"`, `"draft"` or a number; `filter`: `"raelog"` (sent as `rblang`; skips the saved Studio data), `"concepts"`, `"relationships"` or a list, sent as repeated `filter=` params, parts not selected come back empty; details in section 12).
 - `create_map(name, raelog, description=None) -> CreateMapResult` - UNDOCUMENTED `POST /maps` (section 12). The deprecated `rblang=` keyword still works (`DeprecationWarning`).
 - `create_tests(km_id, tests) -> TestSuiteCreated`, `get_tests(km_id) -> TestSuite` - UNDOCUMENTED `POST|GET /maps/{kmID}/tests` (section 12).
 - `start_test_run(km_id) -> TestRunStarted`, `get_test_run(run_id) -> TestRun`, `wait_for_test_run(run_id, *, poll_interval=1.0, timeout=300.0) -> TestRun`, `run_tests(km_id, *, poll_interval=1.0, timeout=300.0) -> TestRun` - UNDOCUMENTED `POST /maps/{kmID}/runs`, `GET /runs/{runID}` (section 12).
@@ -167,8 +167,8 @@ after a successful `query/respond/answer/skip/undo`.
 - `respond(answers) -> QueryResponse` - send prebuilt `Answer` objects/dicts (one or a list). Use for `extra_questions` or `QuestionForm.UNKNOWN`. Dict keys allowed: subject, relationship, object, certainty (or cf), answer, unanswered. `Answer` objects and dicts are both normalised before sending: object coerced (section 8), certainty validated, `answer` normalised to `"yes"`/`"no"` (anything else -> `InvalidAnswerError`), `unanswered` must be a bool or a `"true"/"false"/"yes"/"no"/"1"/"0"`-like string (other values, including numbers, -> `InvalidFactError`).
 - `undo() -> QueryResponse` - `POST /{sid}/undo`: rolls back the last answers array and returns the question that preceded it (or the same question when nothing is left to undo).
 - `run(relationship, *, subject=None, object=None, answerer, max_questions=100) -> ResultResponse` - query, then loop calling `answerer(question)` until a result (section 9). Raises `RainbirdError` after `max_questions` questions.
-- `evidence(fact_id, *, evidence_key=None) -> Evidence` - one node.
-- `evidence_tree(fact_id, *, max_depth=None, evidence_key=None) -> list[Evidence]` - breadth-first walk over `child_fact_ids`, root first, each node fetched once (one GET per node). `iter_evidence_tree(...) -> Iterator[Evidence]` is the lazy form.
+- `evidence(fact_id, *, evidence_key=None, full=False) -> Evidence` - one node, or with `full=True` the whole tree nested (see `Rainbird.evidence`).
+- `evidence_tree(fact_id, *, max_depth=None, evidence_key=None, full=True) -> list[Evidence]` - every node, breadth-first over `child_fact_ids`, root first, each fact once. By default (no `max_depth`) one `?full=true` request supplies the tree and only facts it does not expand (expression-function facts, `WA:XX`) are fetched alone, so the list equals a node-by-node walk (nodes in the single-fact shape, nested keys removed). Falls back to the node-by-node walk on 413, a body too deep to parse, or an engine that ignores `full`; other errors (403, 404) propagate. `full=False` or a `max_depth` walks node by node. `iter_evidence_tree(...) -> Iterator[Evidence]` is the lazy form and always one GET per node.
 - `evidence_url(fact_id, *, viewer_url=None, studio_url=None) -> str` (same rules as `Rainbird.evidence_url`).
 - `interactions(*, format="json", interaction_key=None) -> list[InteractionEvent] | str` - `GET /analysis/interactions/{sid}`; overloaded so `format="json"` (default) is typed `list[InteractionEvent]` and `format="csv"` is typed `str` (raw CSV text). Logging must be enabled per map version in Studio before the session starts. A 200 body that is neither a list, an envelope with a list under `values`/`events`/`interactions`, nor a single event object (`event` key) raises `UnexpectedResponseError` carrying any error text found (a secured log may come back as 200 `{"err": [...]}`).
 - `knowledge_map() -> KnowledgeMapVersion` - `GET /analysis/session/{sid}?filter=version`.
@@ -214,7 +214,7 @@ Decisions:
 Evidence and analysis:
 - `Evidence(fact_id, source: FactSource | str | None, fact: SessionFact, time (epoch ms), rule: Rule | None)`; `timestamp` (aware datetime), `is_inferred` (`rule is not None`), `child_fact_ids` (fact IDs one level down, deduplicated).
 - `Rule(bindings: dict, conditions: list[Condition | ExpressionCondition], max_certainty)`; `relationship_conditions`, `expression_conditions`.
-- `Condition(subject, relationship, object, certainty, salience, impact, fact_id, fact_key, object_type, alt)`.
+- `Condition(subject, relationship, object, certainty, salience, impact, fact_id, fact_key, object_type, alt, evidence: Evidence | None, repeated: bool, evidence_error: str | None)`; the last three are filled only in a full evidence response (`evidence(..., full=True)`): the nested evidence of the condition's fact, `True` where that fact is expanded elsewhere in the response, or why there is none (`"fact not found"`).
 - `ExpressionCondition(text, value, was_met, functions, salience, impact, alt)`; `fact_ids` referenced by evaluated functions.
 - `SessionFact(subject: FactValue, relationship, object: FactValue, certainty, id, source)`; `FactValue(value, concept, data_type)`.
 - `SessionFacts(global_, local, context)`; `all`, `len()`, iterating yields `SessionFact`.
@@ -348,7 +348,8 @@ if best and best.fact_id:
         ev.rule.bindings                    # {"S": "Tom", "COUNTRY": "Germany", ...}
         for cond in ev.rule.conditions:     # Condition (has .fact_id) | ExpressionCondition (.text, .was_met)
             ...
-    tree = session.evidence_tree(best.fact_id, max_depth=3)   # list[Evidence], root first
+    tree = session.evidence_tree(best.fact_id)   # list[Evidence], root first; one ?full=true request
+    nested = session.evidence(best.fact_id, full=True)   # the same tree nested in .rule.conditions[*].evidence
     url = session.evidence_url(best.fact_id)                  # Evidence Tree (v2) link
     text = session.explain(best.fact_id, language="en").explanation   # beta, LLM generated
 ```

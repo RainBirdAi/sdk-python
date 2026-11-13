@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 
 from ._answers import coerce_value
 from ._http import (
     NL_VERSION,
+    Repeated,
     Request,
     clean_key,
     encode_json,
@@ -51,10 +52,13 @@ from .models import (
     TestSuite,
     TestSuiteCreated,
     ValidationResult,
+    _full_evidence_index,
     parse_query_response,
 )
 
 # /nl/*, /maps and the map-management endpoints (/maps/{kmID}/..., /runs, /validate).
+T = TypeVar("T")
+
 _V1_HEADERS = {"Version": NL_VERSION}
 # Default HTTP timeout for calls that compile a map. The server allows 5 minutes for very large
 # maps, so wait a little longer and let its own reply (or timeout error) arrive first.
@@ -237,17 +241,62 @@ def undo(session_id: str) -> Request[QueryResponse]:
 # --------------------------------------------------------------------------- evidence & analysis
 
 
-def evidence(fact_id: str, session_id: str, evidence_key: str | None = None) -> Request[Evidence]:
+def _evidence_request(
+    fact_id: str,
+    session_id: str,
+    evidence_key: str | None,
+    full: bool,
+    parse: Callable[[httpx.Response], T],
+) -> Request[T]:
     key = clean_key(evidence_key)
-    headers = {"x-evidence-key": key} if key else {}
     return Request(
         method="GET",
         path=(
             f"analysis/evidence/{path_segment(fact_id, 'fact_id')}/"
             f"{path_segment(session_id, 'session_id')}"
         ),
-        headers=headers,
-        parse=lambda r: Evidence.from_dict(_object(r)),
+        params={"full": True} if full else None,
+        headers={"x-evidence-key": key} if key else {},
+        parse=parse,
+    )
+
+
+def evidence(
+    fact_id: str, session_id: str, evidence_key: str | None = None, *, full: bool = False
+) -> Request[Evidence]:
+    """``GET /analysis/evidence/{factID}/{sessionID}``: one fact's evidence.
+
+    ``full=True`` sends ``?full=true`` (engine 4.123.0 and later): the whole tree comes back
+    nested in the conditions (:class:`~rainbird_ai.models.Condition` ``evidence``/``repeated``/
+    ``evidence_error``). Over 8 MiB the server answers 413
+    (:class:`~rainbird_ai.RequestTooLargeError`); a tree too deep to parse raises
+    :class:`~rainbird_ai.UnexpectedResponseError`.
+    """
+
+    def parse(response: httpx.Response) -> Evidence:
+        data = _object(response)
+        try:
+            return Evidence.from_dict(data)
+        except RecursionError:
+            raise UnexpectedResponseError(
+                "the evidence tree is nested too deeply to build; walk it with evidence_tree()",
+                status_code=response.status_code,
+            ) from None
+
+    return _evidence_request(fact_id, session_id, evidence_key, full, parse)
+
+
+def evidence_index(
+    fact_id: str, session_id: str, evidence_key: str | None = None
+) -> Request[dict[str, Evidence]]:
+    """``?full=true`` for :meth:`~rainbird_ai.Session.evidence_tree`: every fact in the tree,
+    keyed by fact ID, each in its single-fact shape (see ``models._full_evidence_index``)."""
+    return _evidence_request(
+        fact_id,
+        session_id,
+        evidence_key,
+        True,
+        lambda r: _full_evidence_index(_object(r), requested_id=str(fact_id)),
     )
 
 
@@ -448,30 +497,77 @@ def map_version_param(version: int | str | None) -> str | None:
     )
 
 
-def map_source(km_id: str, version: int | str | None = None) -> Request[KnowledgeMapSource]:
+# filter= values of GET /analysis/file/{kmID}; "raelog" is accepted for the API's "rblang".
+_MAP_PARTS = {"concepts": "concepts", "relationships": "relationships", "rblang": "rblang"}
+_MAP_PARTS["raelog"] = "rblang"
+_MAP_KEYS = ("rblang", "raelog", "concepts", "rels", "relationships")
+
+
+def map_filter_param(parts: str | Iterable[str] | None) -> Repeated | None:
+    """The ``filter`` query values for ``GET /analysis/file``, in order and without repeats.
+
+    ``parts`` is one of ``"concepts"``, ``"relationships"``, ``"raelog"`` (sent as the API's
+    ``rblang``) or ``"rblang"``, or several of them; ``None`` asks for everything. Anything else
+    raises :class:`~rainbird_ai.RainbirdConfigurationError`, because the server silently ignores
+    unknown values and would answer with an empty body.
+    """
+    if parts is None:
+        return None
+    try:
+        items = [parts] if isinstance(parts, str) else list(parts)
+    except TypeError:
+        raise RainbirdConfigurationError(
+            f"filter must be a part name or a list of them, not {parts!r}"
+        ) from None
+    values: list[str] = []
+    for item in items:
+        part = _MAP_PARTS.get(str(item).strip().lower()) if isinstance(item, str) else None
+        if part is None:
+            raise RainbirdConfigurationError(
+                f"filter must be 'concepts', 'relationships' or 'raelog', not {item!r}"
+            )
+        if part not in values:
+            values.append(part)
+    if not values:
+        raise RainbirdConfigurationError("filter must name at least one part, or be None")
+    return Repeated(values)
+
+
+def map_source(
+    km_id: str,
+    version: int | str | None = None,
+    filter: str | Iterable[str] | None = None,
+) -> Request[KnowledgeMapSource]:
     """``GET /analysis/file/{kmID}``: Raelog source of a map (in the OpenAPI spec since 2026-11).
 
     ``version`` selects ``auto`` (the live version, else the draft), ``draft``/``0`` or a
     numbered version (404 if the map has no such version); see :func:`map_version_param`.
-    The API still names the source ``rblang``; a ``raelog`` key is accepted too, in case the
-    platform renames it.
+    ``filter`` returns only some parts (``filter=rblang`` skips the saved Studio data); see
+    :func:`map_filter_param`. A part that was not selected, or is empty (the API omits empty
+    Raelog), parses as empty. The API still names the source ``rblang``; a ``raelog`` key is
+    accepted too, in case the platform renames it.
     """
     segment = path_segment(km_id, "km_id")
-    param = map_version_param(version)
+    version_param = map_version_param(version)
+    filter_param = map_filter_param(filter)
 
     def parse(response: httpx.Response) -> KnowledgeMapSource:
         data = _object(response)
-        if "rblang" not in data and "raelog" not in data:
-            errors = extract_error_messages(data)
+        errors = extract_error_messages(data)
+        if errors and not any(key in data for key in _MAP_KEYS):  # e.g. a 200 {"err": [...]}
             raise UnexpectedResponseError(
-                "; ".join(errors) if errors else "response did not include 'rblang'",
-                body=data,
-                status_code=response.status_code,
+                "; ".join(errors), body=data, status_code=response.status_code
             )
         return KnowledgeMapSource.from_dict(data, km_id=str(km_id))
 
-    params = {"version": param} if param is not None else None
-    return Request(method="GET", path=f"analysis/file/{segment}", params=params, parse=parse)
+    params: dict[str, Any] = {}
+    if version_param is not None:
+        params["version"] = version_param
+    if filter_param is not None:
+        params["filter"] = filter_param
+    return Request(
+        method="GET", path=f"analysis/file/{segment}", params=params or None, parse=parse
+    )
 
 
 def create_map(name: str, raelog: str, description: str | None = None) -> Request[CreateMapResult]:

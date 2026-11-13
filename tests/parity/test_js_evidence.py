@@ -23,7 +23,9 @@ Sources:
 Python counterparts: ``Rainbird.evidence(session_id, fact_id, evidence_key=...)`` and
 ``Session.evidence(fact_id, evidence_key=...)`` (``GET /analysis/evidence/{factID}/{sessionID}``)
 returning :class:`rainbird_ai.models.Evidence`; ``Session.evidence_tree(fact_id)`` /
-``Session.iter_evidence_tree(fact_id)`` for ``fullEvidence``. Two adapted cases cover behaviour
+``Session.iter_evidence_tree(fact_id)`` for ``fullEvidence``. DIFFERENCE(js): JS walks node by
+node; Python's ``evidence_tree()`` asks for ``?full=true`` first (one request for the whole tree,
+engine 4.123.0+), so the cases that port ``fullEvidence`` pass ``full=False`` to compare the same walk. Two adapted cases cover behaviour
 the JS mocks only touch implicitly: the unbounded walk over the ``undefined`` leaf bodies and the
 client-wide evidence key.
 
@@ -810,7 +812,7 @@ def test_fullevidence_unbounded_walk_cannot_skip_null_leaf_bodies() -> None:
     # rule nodes after 10 fetches. Python follows the same child_fact_ids but a 200 whose body is
     # not a JSON object is UnexpectedResponseError, raised on the first leaf (5th request).
     with pytest.raises(UnexpectedResponseError) as info:
-        session.evidence_tree(FACT_ID)
+        session.evidence_tree(FACT_ID, full=False)
 
     assert len(rec) == 5
     assert [call.path for call in rec.calls] == [
@@ -840,7 +842,7 @@ def test_should_include_fact_that_does_not_have_a_rule() -> None:
     _, session, rec = _session(respond(200, NO_RULE), SESSION_ID)
 
     # JS: fullEvidence("thisistheurl", "thisisthesession", "thisisthefact")
-    nodes = session.evidence_tree(FACT_ID)
+    nodes = session.evidence_tree(FACT_ID, full=False)
 
     # JS: expect(global.fetch).toHaveBeenCalledTimes(1) -- a fact without a rule is a leaf.
     assert len(rec) == 1
@@ -873,7 +875,7 @@ def test_should_include_fact_that_does_not_have_a_rule() -> None:
 
     # Python keys its walk by the *requested* id, so asking again is a second full request, not a
     # cache hit (JS would return the cached Map without fetching at all for a known factID).
-    assert session.evidence_tree(FACT_ID) == nodes
+    assert session.evidence_tree(FACT_ID, full=False) == nodes
     assert len(rec) == 2
 
 
@@ -888,7 +890,7 @@ def test_fullevidence_should_throw_fetch_generated_errors() -> None:
     # DIFFERENCE(js): JS re-throws the fetch error unchanged; Python raises
     # RainbirdConnectionError embedding the original message after the method and URL.
     with pytest.raises(RainbirdConnectionError) as info:
-        session.evidence_tree(FACT_ID)
+        session.evidence_tree(FACT_ID, full=False)
 
     assert len(rec) == 1
     assert rec.last.method == "GET"
@@ -911,7 +913,7 @@ def test_fullevidence_should_handle_404() -> None:
     # DIFFERENCE(js): JS throws Error("API error code: 404") out of the nested evidence() call;
     # Python raises NotFoundError from the root fetch with the SDK default message ({} body).
     with pytest.raises(NotFoundError) as info:
-        session.evidence_tree(FACT_ID)
+        session.evidence_tree(FACT_ID, full=False)
 
     assert len(rec) == 1
     _assert_js_get(rec.last, _evidence_path(FACT_ID, ERROR_SESSION_ID))

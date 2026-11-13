@@ -812,7 +812,14 @@ class KnowledgeMapVersion(_RawMixin):
 
 @dataclass(frozen=True)
 class Condition(_RawMixin):
-    """A relationship condition of a rule, and the fact that satisfied it."""
+    """A relationship condition of a rule, and the fact that satisfied it.
+
+    In a full evidence tree (``evidence(..., full=True)``) a condition also carries the evidence
+    of its own fact: ``evidence`` is that nested :class:`Evidence` (expanded once per tree),
+    ``repeated`` is ``True`` where the fact is already expanded elsewhere in the same response
+    (find it by ``fact_id``), and ``evidence_error`` says why there is none (the fact is not in
+    the session). Conditions on engine-made facts (``WA:XX``) carry none of the three.
+    """
 
     subject: Any
     relationship: str
@@ -824,10 +831,15 @@ class Condition(_RawMixin):
     fact_key: str | None = None
     object_type: str | None = None
     alt: str | None = None
+    evidence: Evidence | None = field(default=None, repr=False)
+    repeated: bool = False
+    evidence_error: str | None = None
     raw: JSON = field(repr=False, default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: JSON) -> Condition:
+        nested = _get(data, "evidence")
+        error = _get(data, "evidenceError")
         return cls(
             subject=_get(data, "subject"),
             relationship=str(_get(data, "relationship", default="")),
@@ -839,6 +851,9 @@ class Condition(_RawMixin):
             fact_key=None if _get(data, "factKey") is None else str(_get(data, "factKey")),
             object_type=_get(data, "objectType"),
             alt=_get(data, "alt"),
+            evidence=Evidence.from_dict(nested) if isinstance(nested, dict) else None,
+            repeated=_as_bool(_get(data, "repeated")),
+            evidence_error=None if error is None else str(error),
             raw=data,
         )
 
@@ -992,6 +1007,48 @@ class InteractionEvent(_RawMixin):
             values=_as_dict(_get(data, "values")),
             raw=data,
         )
+
+
+# Keys a full evidence response (``?full=true``) adds to a rule's relationship conditions.
+_FULL_EVIDENCE_KEYS = ("evidence", "repeated", "evidenceError")
+
+
+def _full_evidence_index(data: JSON, requested_id: str | None = None) -> dict[str, Evidence]:
+    """Every fact in a full evidence response, as the node its own evidence request returns.
+
+    Walks the nested response without recursion (it can be hundreds of facts deep). Each node is
+    rebuilt from a copy of its JSON with the nested ``evidence``/``repeated``/``evidenceError``
+    keys removed from its conditions, which makes it equal to what ``GET
+    /analysis/evidence/{factID}/{sessionID}`` returns for that fact alone. An engine that ignores
+    ``full=true`` answers with the root only, so the index then holds just the root. The root is
+    also stored under ``requested_id``, in case the response names it differently.
+    """
+    index: dict[str, Evidence] = {}
+    stack: list[Any] = [data]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict):
+            continue
+        rule = node.get("rule")
+        conditions = rule.get("conditions") if isinstance(rule, dict) else None
+        if isinstance(rule, dict) and isinstance(conditions, list):
+            flat_conditions: list[Any] = []
+            for condition in conditions:
+                if not isinstance(condition, dict):
+                    flat_conditions.append(condition)
+                    continue
+                if isinstance(condition.get("evidence"), dict):
+                    stack.append(condition["evidence"])
+                flat_conditions.append(
+                    {k: v for k, v in condition.items() if k not in _FULL_EVIDENCE_KEYS}
+                )
+            node = {**node, "rule": {**rule, "conditions": flat_conditions}}
+        fact_id = str(_get(node, "factID", "factId", "id", default=""))
+        if fact_id and fact_id not in index:
+            index[fact_id] = Evidence.from_dict(copy.deepcopy(node))
+            if requested_id and requested_id not in index:  # the root comes first
+                index[requested_id] = index[fact_id]
+    return index
 
 
 # --------------------------------------------------------------------------- natural language

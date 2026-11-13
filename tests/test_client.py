@@ -1438,9 +1438,13 @@ class TestEvidenceTree:
         tree = session.evidence_tree(ROOT_FACT_ID)
         assert [e.fact_id for e in tree] == [ROOT_FACT_ID, LEAF_IF_ID, LEAF_AF_ID]
         calls = fake.calls("/analysis/evidence")
-        assert len(calls) == 3
-        assert [c.path for c in calls] == [
-            f"/analysis/evidence/{fid}/{session.id}"
+        assert [(c.path, c.params) for c in calls] == [
+            (f"/analysis/evidence/{ROOT_FACT_ID}/{session.id}", {"full": "true"})
+        ]
+        assert session.evidence_tree(ROOT_FACT_ID, full=False) == tree
+        calls = fake.calls("/analysis/evidence")[1:]
+        assert [(c.path, c.params) for c in calls] == [
+            (f"/analysis/evidence/{fid}/{session.id}", {})
             for fid in (ROOT_FACT_ID, LEAF_IF_ID, LEAF_AF_ID)
         ]
 
@@ -1470,7 +1474,9 @@ class TestEvidenceTree:
         fake.evidence[LEAF_IF_ID] = looped
         tree = session.evidence_tree(ROOT_FACT_ID)
         assert [e.fact_id for e in tree] == [ROOT_FACT_ID, LEAF_IF_ID, LEAF_AF_ID]
-        assert len(fake.calls("/analysis/evidence")) == 3
+        assert len(fake.calls("/analysis/evidence")) == 1  # the loop is marked repeated
+        assert session.evidence_tree(ROOT_FACT_ID, full=False) == tree
+        assert len(fake.calls("/analysis/evidence")) == 4
 
     def test_passes_evidence_key(self, session: Session, fake: FakeRainbird) -> None:
         fake.require_evidence_key = "secret"
@@ -3205,7 +3211,7 @@ class TestDecide:
             EVIDENCE_ROOT["factID"],
             *EVIDENCE_LEAVES,
         ]
-        assert len(fake.calls("/analysis/evidence/")) == 3
+        assert len(fake.calls("/analysis/evidence/")) == 1  # one ?full=true request
 
     def test_evidence_depth_limits_the_tree(self, client: Rainbird, fake: FakeRainbird) -> None:
         fake.queue_result(*_result_items())

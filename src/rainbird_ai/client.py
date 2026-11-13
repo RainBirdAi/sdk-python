@@ -47,8 +47,10 @@ from .errors import (
     NoPendingQuestionError,
     RainbirdConfigurationError,
     RainbirdError,
+    RequestTooLargeError,
     TestRunFailedError,
     TestRunTimeoutError,
+    UnexpectedResponseError,
 )
 from .models import (
     Answer,
@@ -312,11 +314,20 @@ class Rainbird:
     # -- evidence (session-independent forms) ------------------------------------------
 
     def evidence(
-        self, session_id: str, fact_id: str, *, evidence_key: str | None = None
+        self, session_id: str, fact_id: str, *, evidence_key: str | None = None, full: bool = False
     ) -> Evidence:
-        """Evidence for ``fact_id`` produced in ``session_id``."""
+        """Evidence for ``fact_id`` produced in ``session_id``
+        (``GET /analysis/evidence/{factID}/{sessionID}``).
+
+        ``full=True`` (``?full=true``, engine 4.123.0 and later) returns the whole tree in one
+        response: each relationship condition of the rule carries its fact's own
+        :class:`~rainbird_ai.Evidence` in ``condition.evidence`` (or ``repeated``/
+        ``evidence_error``). A tree over 8 MiB raises :class:`~rainbird_ai.RequestTooLargeError`
+        (413) and one too deep to parse :class:`~rainbird_ai.UnexpectedResponseError`; use
+        :meth:`Session.evidence_tree`, which handles both, when you just need every node.
+        """
         key = evidence_key if evidence_key is not None else self.config.evidence_key
-        result: Evidence = self._send(_ops.evidence(fact_id, session_id, key))
+        result: Evidence = self._send(_ops.evidence(fact_id, session_id, key, full=full))
         return result
 
     def evidence_url(
@@ -349,7 +360,13 @@ class Rainbird:
 
     # -- knowledge maps (get_map_source is in the OpenAPI spec, create_map is not) --------
 
-    def get_map_source(self, km_id: str, *, version: int | str | None = None) -> KnowledgeMapSource:
+    def get_map_source(
+        self,
+        km_id: str,
+        *,
+        version: int | str | None = None,
+        filter: str | Iterable[str] | None = None,
+    ) -> KnowledgeMapSource:
         """Raelog source of a knowledge map via ``GET /analysis/file/{kmID}``.
 
         The endpoint is in the OpenAPI specification (added in November 2026). By default it
@@ -358,8 +375,13 @@ class Rainbird:
         :class:`~rainbird_ai.NotFoundError` when the map has no such version. ``concepts`` and
         ``relationships`` are the map's saved Studio data, not derived from the Raelog, so a map
         created through :meth:`create_map` may have none.
+
+        ``filter`` returns only some parts: ``"raelog"`` (the API's ``rblang``; skips the saved
+        Studio data), ``"concepts"``, ``"relationships"``, or a list of them. Parts not selected
+        come back empty. Unknown names raise :class:`~rainbird_ai.RainbirdConfigurationError`
+        before sending (the server would silently ignore them).
         """
-        result: KnowledgeMapSource = self._send(_ops.map_source(km_id, version))
+        result: KnowledgeMapSource = self._send(_ops.map_source(km_id, version, filter))
         return result
 
     def create_map(
@@ -764,9 +786,15 @@ class Session:
 
     # -- evidence & analysis -----------------------------------------------------------
 
-    def evidence(self, fact_id: str, *, evidence_key: str | None = None) -> Evidence:
-        """Why a fact holds: its source and the rule/conditions that inferred it."""
-        return self.client.evidence(self.id, fact_id, evidence_key=evidence_key)
+    def evidence(
+        self, fact_id: str, *, evidence_key: str | None = None, full: bool = False
+    ) -> Evidence:
+        """Why a fact holds: its source and the rule/conditions that inferred it.
+
+        ``full=True`` returns the whole tree nested in the conditions; see
+        :meth:`Rainbird.evidence`.
+        """
+        return self.client.evidence(self.id, fact_id, evidence_key=evidence_key, full=full)
 
     def evidence_tree(
         self,
@@ -774,14 +802,20 @@ class Session:
         *,
         max_depth: int | None = None,
         evidence_key: str | None = None,
+        full: bool = True,
     ) -> list[Evidence]:
-        """Walk the whole evidence tree breadth-first, following ``factID`` references.
+        """Every node of the evidence tree, root first, breadth-first, each fact once.
 
-        Returns every :class:`Evidence` node reached (root first), each fetched once.
+        By default (``full=True``, no ``max_depth``) the tree comes from one ``GET
+        /analysis/evidence/{factID}/{sessionID}?full=true`` request instead of one request per
+        node; facts that response does not expand (for example facts used inside expression
+        functions) are fetched one by one, so the result is the same list a node-by-node walk
+        returns, nodes in the single-fact shape. If the tree is too big for one response (413,
+        over 8 MiB) or too deep to parse, or the engine predates ``full`` (4.123.0), it falls
+        back to the node-by-node walk. ``full=False``, or a ``max_depth``, walks node by node.
         """
-        return list(
-            self.iter_evidence_tree(fact_id, max_depth=max_depth, evidence_key=evidence_key)
-        )
+        cache = self._full_tree(fact_id, evidence_key) if full and max_depth is None else {}
+        return list(self._walk_evidence(fact_id, max_depth, evidence_key, cache))
 
     def iter_evidence_tree(
         self,
@@ -790,7 +824,26 @@ class Session:
         max_depth: int | None = None,
         evidence_key: str | None = None,
     ) -> Iterator[Evidence]:
-        """Lazy version of :meth:`evidence_tree`."""
+        """Lazy version of :meth:`evidence_tree`: one request per node, made as you iterate,
+        so stopping early saves requests."""
+        yield from self._walk_evidence(fact_id, max_depth, evidence_key, {})
+
+    def _full_tree(self, fact_id: str, evidence_key: str | None) -> dict[str, Evidence]:
+        """The tree from one ``?full=true`` request, or ``{}`` when it must be walked instead."""
+        key = evidence_key if evidence_key is not None else self.client.config.evidence_key
+        try:
+            index: dict[str, Evidence] = self._send(_ops.evidence_index(fact_id, self.id, key))
+        except (RequestTooLargeError, UnexpectedResponseError):
+            return {}  # over 8 MiB (413) or too deep to parse
+        return index
+
+    def _walk_evidence(
+        self,
+        fact_id: str,
+        max_depth: int | None,
+        evidence_key: str | None,
+        cache: Mapping[str, Evidence],
+    ) -> Iterator[Evidence]:
         seen: set[str] = set()
         frontier: list[tuple[str, int]] = [(fact_id, 0)]
         while frontier:
@@ -798,7 +851,7 @@ class Session:
             if current in seen:
                 continue
             seen.add(current)
-            node = self.evidence(current, evidence_key=evidence_key)
+            node = cache.get(current) or self.evidence(current, evidence_key=evidence_key)
             yield node
             if max_depth is not None and depth >= max_depth:
                 continue

@@ -595,8 +595,10 @@ def _map_version(text: str | None) -> str | None:
 
 def cmd_map_get(args: argparse.Namespace) -> None:
     version = _map_version(args.version)
+    # Without --json only the Raelog is printed or written, so skip the saved Studio data.
+    parts = None if args.json else "raelog"
     with _client(args) as rb:
-        source = rb.get_map_source(args.km_id, version=version)
+        source = rb.get_map_source(args.km_id, version=version, filter=parts)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(source.raelog)

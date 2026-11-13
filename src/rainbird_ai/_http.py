@@ -348,15 +348,24 @@ def build_url(base_url: str, path: str) -> str:
     return f"{base_url.rstrip('/')}/{path.lstrip('/')}"
 
 
-def clean_params(params: Mapping[str, Any] | None) -> dict[str, str] | None:
-    """Drop ``None`` values, render booleans as ``true``/``false`` and join lists with commas."""
+class Repeated(tuple[str, ...]):
+    """A query value sent as repeated parameters (``filter=a&filter=b``), not comma-joined."""
+
+
+def clean_params(params: Mapping[str, Any] | None) -> dict[str, str | list[str]] | None:
+    """Drop ``None`` values, render booleans as ``true``/``false`` and join lists with commas.
+
+    A :class:`Repeated` value stays a list, which httpx sends as one parameter per item.
+    """
     if not params:
         return None
-    cleaned: dict[str, str] = {}
+    cleaned: dict[str, str | list[str]] = {}
     for key, value in params.items():
         if value is None:
             continue
-        if isinstance(value, bool):
+        if isinstance(value, Repeated):
+            cleaned[key] = [str(v) for v in value]
+        elif isinstance(value, bool):
             cleaned[key] = "true" if value else "false"
         elif isinstance(value, (list, tuple, set)):
             cleaned[key] = ",".join(str(v) for v in value)
@@ -549,9 +558,21 @@ def transport_error(exc: httpx.HTTPError, method: str, url: str) -> RainbirdErro
 
 
 def json_body(response: httpx.Response) -> Any:
-    """Parse a 2xx response body as JSON, raising :class:`UnexpectedResponseError` otherwise."""
+    """Parse a 2xx response body as JSON, raising :class:`UnexpectedResponseError` otherwise.
+
+    That includes JSON nested more deeply than Python's parser allows (a full evidence tree of
+    a few hundred chained facts can be), which would otherwise escape as ``RecursionError``.
+    """
     try:
         return response.json()
+    except RecursionError:
+        method, url = _where(response)
+        where = f" from {method} {url}" if method and url else ""
+        raise UnexpectedResponseError(
+            f"the JSON body{where} is nested too deeply to parse",
+            body=None,
+            status_code=response.status_code,
+        ) from None
     except ValueError as exc:
         method, url = _where(response)
         where = f" from {method} {url}" if method and url else ""
