@@ -813,5 +813,6 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "RAINBIRD_EVIDENCE_KEY",
         "RAINBIRD_INTERACTION_KEY",
         "RAINBIRD_ENGINE",
+        "STUDIO_API_KEY",
     ):
         monkeypatch.delenv(var, raising=False)

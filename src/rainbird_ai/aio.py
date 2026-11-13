@@ -265,10 +265,10 @@ class AsyncRainbird:
             studio_url=studio_url,
         )
 
-    # -- knowledge maps (undocumented endpoints) ---------------------------------------
+    # -- knowledge maps (get_map_source is in the OpenAPI spec, create_map is not) --------
 
     async def get_map_source(self, km_id: str) -> KnowledgeMapSource:
-        """Raelog source via ``GET /analysis/file/{kmID}`` (undocumented endpoint)."""
+        """Async version of :meth:`rainbird_ai.Rainbird.get_map_source`."""
         result: KnowledgeMapSource = await self._send(_ops.map_source(km_id))
         return result
 

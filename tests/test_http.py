@@ -863,6 +863,18 @@ class TestClientConfigResolve:
     def test_key_is_stripped(self) -> None:
         assert _resolve(api_key="  abc  ").api_key == "abc"
 
+    def test_studio_env_key_is_a_fallback(self) -> None:
+        assert _resolve(env={"STUDIO_API_KEY": " s "}).api_key == "s"
+        both = {"RAINBIRD_API_KEY": "r", "STUDIO_API_KEY": "s"}
+        assert _resolve(env=both).api_key == "r"
+        assert _resolve(env={"RAINBIRD_API_KEY": " ", "STUDIO_API_KEY": "s"}).api_key == "s"
+        assert _resolve(api_key="explicit", env=both).api_key == "explicit"
+
+    @pytest.mark.parametrize("key", ["", "   "])
+    def test_blank_studio_env_key_rejected(self, key: str) -> None:
+        with pytest.raises(RainbirdConfigurationError):
+            _resolve(env={"STUDIO_API_KEY": key})
+
     @pytest.mark.parametrize("raw", ["  key  ", "key\r", "key\r\n", "\tkey"])
     def test_evidence_and_interaction_keys_are_stripped(self, raw: str) -> None:
         cfg = _resolve(api_key="k", evidence_key=raw, interaction_key=raw)

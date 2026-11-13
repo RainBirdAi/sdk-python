@@ -1,4 +1,6 @@
-"""Rainbird Python SDK.
+"""rainbird-ai: the Python SDK for Rae, Rainbird's decision-model platform.
+
+It calls the Rainbird REST API; a decision model is a "knowledge map" there (``kmID``).
 
 Quick start::
 

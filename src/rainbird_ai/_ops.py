@@ -359,11 +359,11 @@ def version() -> Request[str]:
     )
 
 
-# ------------------------------------------------------------------ knowledge maps (undocumented)
+# ------------------------------------------------------------------------------- knowledge maps
 
 
 def map_source(km_id: str) -> Request[KnowledgeMapSource]:
-    """``GET /analysis/file/{kmID}``: Raelog source of a map. Not in the public OpenAPI spec.
+    """``GET /analysis/file/{kmID}``: Raelog source of a map (in the OpenAPI spec since 2026-11).
 
     The API still names the source ``rblang``; a ``raelog`` key is accepted too, in case the
     platform renames it.
@@ -390,8 +390,8 @@ def create_map(name: str, raelog: str, description: str | None = None) -> Reques
     The body is ``{"rblang": ..., "name": ..., "description": ...}`` (the API still calls the
     Raelog source ``rblang``); ``description`` is sent only when given.
 
-    Rainbird answers HTTP 200 even when the Raelog fails to parse, signalling the
-    failure with an ``error`` key; the parser turns that into
+    When the Raelog fails to parse, Rainbird still creates and keeps the map and answers HTTP
+    201 with its ``kmID`` and ``id`` plus an ``error`` key; the parser turns that into
     :class:`~rainbird_ai.errors.KnowledgeMapError`. Informational keys such as
     ``message`` on a successful body are not treated as errors.
     """

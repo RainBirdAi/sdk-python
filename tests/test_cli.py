@@ -111,8 +111,8 @@ def run(
 
     def factory(api_key: str | None = None, **kwargs: Any) -> Rainbird:
         # Same call the real ``_client`` makes, plus the fake transport. The test key is
-        # used unless the test passes --api-key or sets RAINBIRD_API_KEY explicitly.
-        if api_key is None and "RAINBIRD_API_KEY" not in os.environ:
+        # used unless the test passes --api-key or sets RAINBIRD_API_KEY / STUDIO_API_KEY.
+        if api_key is None and not {"RAINBIRD_API_KEY", "STUDIO_API_KEY"} & set(os.environ):
             api_key = API_KEY
         if kwargs.get("base_url") is None:
             kwargs["base_url"] = BASE_URL
@@ -474,6 +474,13 @@ class TestVersion:
         self, run: Runner, fake: FakeRainbird, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("RAINBIRD_API_KEY", API_KEY)
+        assert run("version").code == 0
+        assert fake.last.headers["x-api-key"] == API_KEY
+
+    def test_uses_studio_api_key_from_environment(
+        self, run: Runner, fake: FakeRainbird, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("STUDIO_API_KEY", API_KEY)
         assert run("version").code == 0
         assert fake.last.headers["x-api-key"] == API_KEY
 

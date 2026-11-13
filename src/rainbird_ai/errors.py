@@ -182,7 +182,9 @@ class ServerError(RainbirdAPIError):
 
 
 class KnowledgeMapError(RainbirdError):
-    """``POST /maps`` accepted the request (HTTP 200) but rejected the Raelog.
+    """``POST /maps`` created the map but its Raelog does not compile (HTTP 201 with ``error``).
+
+    The map is kept: its ``kmID`` and ``id`` are in :attr:`body`.
 
     Attributes:
         errors: Parser/validation messages returned by Rainbird.

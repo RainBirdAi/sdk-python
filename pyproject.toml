@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "rainbird-ai"
 dynamic = ["version"]
-description = "Python SDK for the Rainbird decision intelligence API: sessions, queries, questions and answers, evidence, natural language, and knowledge map management."
+description = "Python SDK for Rae, Rainbird's decision-model platform: sessions, queries, questions and answers, evidence, natural language, and knowledge map management over the Rainbird API."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -13,8 +13,8 @@ authors = [{ name = "Rainbird Development Team", email = "developmentteam@rainbi
 requires-python = ">=3.11"
 dependencies = ["httpx>=0.28,<1.0", "anyio>=4"]
 keywords = [
-  "rainbird", "api", "sdk", "knowledge-map", "knowledge-graph", "reasoning",
-  "decision-intelligence", "explainable-ai", "rblang",
+  "rainbird", "rae", "raelog", "api", "sdk", "decision-model", "knowledge-map",
+  "knowledge-graph", "reasoning", "decision-intelligence", "explainable-ai", "rblang",
 ]
 classifiers = [
   "Development Status :: 3 - Alpha",

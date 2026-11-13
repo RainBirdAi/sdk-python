@@ -39,7 +39,7 @@ from dataclasses import asdict, is_dataclass
 from typing import Any, NoReturn, TextIO
 
 from ._answers import SKIP, normalize_facts
-from ._http import ENV_API_KEY
+from ._http import env_api_key
 from ._ops import suite_payload
 from ._version import __version__
 from .client import Rainbird, Session, engine_version
@@ -257,7 +257,7 @@ def _drive(session: Session, response: QueryResponse, args: argparse.Namespace) 
 
 
 def cmd_version(args: argparse.Namespace) -> None:
-    key = args.api_key if args.api_key is not None else os.environ.get(ENV_API_KEY)
+    key = args.api_key if args.api_key is not None else env_api_key(os.environ)
     if key:
         with _client(args) as rb:
             version = rb.version()
@@ -752,7 +752,9 @@ def _add_global_options(parser: argparse.ArgumentParser, *, suppress: bool) -> N
         return argparse.SUPPRESS if suppress else value
 
     parser.add_argument(
-        "--api-key", default=default(None), help="API key (default: $RAINBIRD_API_KEY)"
+        "--api-key",
+        default=default(None),
+        help="API key (default: $RAINBIRD_API_KEY, then $STUDIO_API_KEY)",
     )
     parser.add_argument(
         "--base-url",
@@ -780,9 +782,9 @@ def _add_global_options(parser: argparse.ArgumentParser, *, suppress: bool) -> N
 def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 - one statement per CLI option
     parser = argparse.ArgumentParser(
         prog="rainbird",
-        description="Command-line client for the Rainbird decision intelligence API.",
-        epilog="Environment: RAINBIRD_API_KEY, RAINBIRD_API_URL, RAINBIRD_KM_ID, "
-        "RAINBIRD_EVIDENCE_KEY, RAINBIRD_INTERACTION_KEY, RAINBIRD_ENGINE. "
+        description="Command-line client for the Rainbird API behind Rae (decision models).",
+        epilog="Environment: RAINBIRD_API_KEY (or STUDIO_API_KEY), RAINBIRD_API_URL, "
+        "RAINBIRD_KM_ID, RAINBIRD_EVIDENCE_KEY, RAINBIRD_INTERACTION_KEY, RAINBIRD_ENGINE. "
         "Global options may also be given after the subcommand.",
     )
     # Top-level only: after a subcommand, ``--version N`` is the knowledge map version.
@@ -917,7 +919,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 - one statement 
 
     p = sub.add_parser(
         "map",
-        help="knowledge maps: source, readme, tests, Raelog validation (undocumented endpoints)",
+        help="knowledge maps: source, readme, tests, Raelog validation (mostly undocumented)",
     )
     msub = p.add_subparsers(dest="map_command", required=True, metavar="ACTION")
 

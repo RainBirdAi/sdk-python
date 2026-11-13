@@ -173,6 +173,29 @@ class TestConstruction:
         with Rainbird() as rb:
             assert rb.config.api_key == "env-key"
 
+    def test_api_key_from_studio_env_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("STUDIO_API_KEY", "studio-key")
+        with Rainbird() as rb:
+            assert rb.config.api_key == "studio-key"
+
+    def test_rainbird_env_key_wins_over_studio_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RAINBIRD_API_KEY", "rainbird-key")
+        monkeypatch.setenv("STUDIO_API_KEY", "studio-key")
+        with Rainbird() as rb:
+            assert rb.config.api_key == "rainbird-key"
+
+    def test_blank_rainbird_env_key_falls_back_to_studio_env(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("RAINBIRD_API_KEY", "  ")
+        monkeypatch.setenv("STUDIO_API_KEY", "studio-key")
+        with Rainbird() as rb:
+            assert rb.config.api_key == "studio-key"
+
+    def test_missing_key_error_names_both_variables(self) -> None:
+        with pytest.raises(RainbirdConfigurationError, match=r"RAINBIRD_API_KEY.*STUDIO_API_KEY"):
+            Rainbird()
+
     def test_explicit_api_key_wins_over_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("RAINBIRD_API_KEY", "env-key")
         with Rainbird(api_key="explicit") as rb:

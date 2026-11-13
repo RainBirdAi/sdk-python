@@ -1,9 +1,11 @@
-# Rainbird Python SDK
+# rainbird-ai: the Python SDK for Rae
 
-`rainbird-ai` is the official Python client for the [Rainbird](https://rainbird.ai) decision
-intelligence REST API. Start a reasoning session against a knowledge map, inject the facts you
-already know, ask a question, answer whatever the engine needs to know, and get back a decision
-with a certainty score and a fact ID you can turn into a full evidence tree. Sync and async clients
+`rainbird-ai` is the official Python client for the REST API behind [Rae](https://raelog.ai),
+Rainbird's platform for decision models you can explain. A decision model is called a
+**knowledge map** in Studio and in the API (its ID is the `kmID`), and that is the name used
+below. Start a reasoning session against a knowledge map, inject the facts you already know, ask
+a question, answer whatever the engine needs to know, and get back a decision with a certainty
+score and a fact ID you can turn into a full evidence tree. Sync and async clients
 share one API; every response is a typed, frozen dataclass that keeps the original JSON on `.raw`.
 
 [![PyPI](https://img.shields.io/pypi/v/rainbird-ai.svg)](https://pypi.org/project/rainbird-ai/)
@@ -26,6 +28,9 @@ Requires Python 3.11 or newer. Runtime dependencies are [httpx](https://www.pyth
 [anyio](https://anyio.readthedocs.io/) (the async client sleeps through it between retries).
 
 ## Getting your API key and knowledge map ID
+
+New users sign up through Rae at [app.raelog.ai](https://app.raelog.ai/#signup), which creates the
+matching Rainbird Studio account; the API key below belongs to that account.
 
 1. Open your knowledge map in [Rainbird Studio](https://app.rainbird.ai) and go to **Publish**.
    The **API key** is shown there (it is also on your Account page). The same page has the
@@ -349,7 +354,7 @@ Explicit constructor arguments win over environment variables.
 
 | Argument (`Rainbird(...)` / `AsyncRainbird(...)`) | Environment variable       | Default                    | Purpose                                                          |
 | ------------------------------------------------- | -------------------------- | -------------------------- | ---------------------------------------------------------------- |
-| `api_key`                                         | `RAINBIRD_API_KEY`         | required                   | sent as `X-API-Key`                                              |
+| `api_key`                                         | `RAINBIRD_API_KEY`         | required                   | sent as `X-API-Key`; `STUDIO_API_KEY` is read when `RAINBIRD_API_KEY` is unset or blank (it is the name Rae's generated code samples use) |
 | `base_url`                                        | `RAINBIRD_API_URL`         | `https://api.rainbird.ai`  | an `Environment` member or any host string                       |
 | `evidence_key`                                    | `RAINBIRD_EVIDENCE_KEY`    | `None`                     | `x-evidence-key` for secured evidence                            |
 | `interaction_key`                                 | `RAINBIRD_INTERACTION_KEY` | `None`                     | `x-interaction-key` for secured interaction logs                 |
@@ -485,8 +490,9 @@ or `<`, and be at most 64 characters.
 
 ## Knowledge map management
 
-> None of the endpoints in this section are part of the public API documentation, and they may
-> change. They are supplied as-is; pin your SDK version if you depend on them.
+> Except for `get_map_source()` (`GET /analysis/file/{kmID}`, now in the OpenAPI specification),
+> the endpoints in this section are not part of the public API documentation and may change.
+> They are supplied as-is; pin your SDK version if you depend on them.
 
 ### Source and new maps
 
@@ -499,7 +505,7 @@ so that key stays in request bodies and in `.raw`. The old spellings (`source.rb
 ```python
 source = rb.get_map_source("KM_ID")     # GET /analysis/file/{kmID}
 source.raelog                           # the Raelog XML
-source.concepts, source.relationships   # summaries as returned by the API
+source.concepts, source.relationships   # saved Studio data; may be empty for maps created by API
 
 raelog = """<?xml version="1.0" encoding="UTF-8"?>
 <rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">
@@ -517,11 +523,14 @@ created.id                                      # Rainbird's numeric id
 created.description                             # optional; sent only when you pass it
 ```
 
-When Rainbird rejects the Raelog it still answers HTTP 200 with an `error` key; the SDK turns that
-into `KnowledgeMapError` (`.errors`, `.body`). Only a truthy `err`, `errors` or `error` value
-counts as a failure (`{"error": false}`, `null`, `""`, `0`, `[]` and `{}` are success); an
-informational `message` alongside `kmID` on a success body does not. A map name Rainbird does not
-accept (for example one containing `:`) is rejected with HTTP 400 `NAME_ERROR` (`BadRequestError`).
+When the Raelog does not compile, Rainbird still creates and keeps the map: it answers HTTP 201
+with the map's `kmID` and `id` plus an `error` key. The SDK turns that into `KnowledgeMapError`
+(`.errors`, `.body`; the kept map's ids are in `.body`), so fix the Raelog of that map or delete it
+in Studio. Only a truthy `err`, `errors` or `error` value counts as a failure (`{"error": false}`,
+`null`, `""`, `0`, `[]` and `{}` are success); an informational `message` alongside `kmID` on a
+success body does not. A map name Rainbird does not accept (for example one containing `:`) is
+rejected with HTTP 400 `NAME_ERROR`, and a description containing `,` or `;` with HTTP 400
+`DESCRIPTION_ERROR` (both `BadRequestError`, and no map is created).
 
 ### Test suites and test runs
 
@@ -636,7 +645,7 @@ rainbird inject --session SID --fact Tom "lives in" Germany --fact Ana "lives in
 rainbird evidence --session SID --fact-id WA:RF:... --tree --url   # nested tree + evidence link
 rainbird interact "Tom lives in Germany. What does Tom speak?"
 rainbird interactions --session SID --format csv
-rainbird map get KM_ID --out map.raelog                       # undocumented endpoint
+rainbird map get KM_ID --out map.raelog                       # GET /analysis/file/{kmID}
 rainbird map create --name "My map" --file map.raelog --description "Claims triage"   # --description is optional
 rainbird map validate --file map.raelog                       # exit 4 if the Raelog is invalid
 rainbird map add-readme KM_ID --file README.md

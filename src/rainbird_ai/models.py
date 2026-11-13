@@ -1163,7 +1163,7 @@ class ExplainResponse(_RawMixin):
         return self.explanation or ""
 
 
-# ------------------------------------------------------------------ knowledge maps (undocumented)
+# ------------------------------------------------------------------------------- knowledge maps
 
 
 @dataclass(frozen=True, init=False)
@@ -1172,8 +1172,9 @@ class KnowledgeMapSource(_RawMixin):
 
     ``raelog`` is the map's source (the API still calls it ``rblang``; ``raw`` keeps that key).
     The deprecated ``rblang`` spelling still works, both as an attribute and as a constructor
-    keyword, with a :class:`DeprecationWarning`. This endpoint is not part of the public OpenAPI
-    specification and may change.
+    keyword, with a :class:`DeprecationWarning`. ``concepts`` and ``relationships`` are saved
+    Studio data and may be empty for a map created through the API. The endpoint is in the
+    OpenAPI specification.
     """
 
     km_id: str

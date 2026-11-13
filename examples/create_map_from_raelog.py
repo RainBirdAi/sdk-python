@@ -2,16 +2,15 @@
 
 Raelog is the new name for RBLang; the API still calls the source ``rblang``.
 
-!!! UNDOCUMENTED, UNSTABLE ENDPOINTS !!!
-``Rainbird.create_map`` (``POST /maps``) and ``Rainbird.get_map_source``
-(``GET /analysis/file/{kmID}``) wrap endpoints that are NOT in Rainbird's public OpenAPI
-specification. They are not covered by the API documentation, may change or disappear
-without notice, and the SDK's handling is based on observed behaviour. Treat them as
-unstable and check with Rainbird before relying on them.
+!!! UNDOCUMENTED, UNSTABLE ENDPOINT !!!
+``Rainbird.create_map`` (``POST /maps``) wraps an endpoint that is NOT in Rainbird's public
+OpenAPI specification. It may change or disappear without notice, and the SDK's handling is
+based on observed behaviour. ``Rainbird.get_map_source`` (``GET /analysis/file/{kmID}``) is in
+the specification.
 
-One such behaviour: ``POST /maps`` answers HTTP 200 even when the Raelog does not parse,
-signalling the failure with an ``error`` key in the body. The SDK detects that and raises
-``KnowledgeMapError`` instead of returning a result.
+One such behaviour: when the Raelog does not parse, ``POST /maps`` still creates and keeps the
+map and answers HTTP 201 with an ``error`` key next to its ids. The SDK detects that and raises
+``KnowledgeMapError``; the kept map's ids are in ``exc.body``.
 
 Environment variables:
     RAINBIRD_API_KEY   API key allowed to create knowledge maps
@@ -45,7 +44,7 @@ def main() -> None:
         try:
             created = rb.create_map(name, RAELOG, description="Created by the SDK example")
         except KnowledgeMapError as exc:
-            # HTTP 200 with {"error": "..."}: Rainbird's parser rejected the Raelog.
+            # HTTP 201 with {"kmID", "id", "error"}: the map exists, but its Raelog did not parse.
             print(f"Rainbird rejected the Raelog: {exc.message}")
             for detail in exc.errors:
                 print(f"  - {detail}")
