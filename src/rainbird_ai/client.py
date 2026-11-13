@@ -26,7 +26,15 @@ from typing import Any, Literal, overload
 import httpx
 
 from . import _ops
-from ._answers import SKIP, build_answers, build_skip, normalize_answers, normalize_facts
+from ._answers import (
+    MAX_INJECT_BYTES,
+    SKIP,
+    batch_facts,
+    build_answers,
+    build_skip,
+    normalize_answers,
+    normalize_facts,
+)
 from ._compat import renamed_argument, warn_renamed
 from ._http import (
     ENV_KM_ID,
@@ -78,6 +86,8 @@ Answerer = Callable[[Question], Any]
 """Callback used by :meth:`Session.run`: receives a :class:`Question`, returns the answer value,
 a list of values (plural questions), an :class:`Answer`/list of answers, or :data:`SKIP`."""
 
+# The default batch_size of inject() before 0.7.0, when it batched by count; batches are now
+# sized by bytes (MAX_INJECT_BYTES). Kept so existing imports keep working.
 MAX_INJECT_BATCH = 250
 
 
@@ -598,23 +608,27 @@ class Session:
         self,
         facts: Any,
         *,
-        batch_size: int = MAX_INJECT_BATCH,
+        batch_size: int | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> InjectResponse:
         """Inject facts. Accepts a :class:`Fact`, a dict, a ``(s, r, o[, certainty])`` tuple,
-        or a list of any of those. Large lists are sent in batches of ``batch_size``
-        (Rainbird recommends at most 250 per request). Returns the last batch's response.
+        or a list of any of those, and returns the last request's response.
+
+        Large lists are split into requests whose JSON body stays within 100 KB
+        (``MAX_INJECT_BYTES``), the limit Rainbird documents for one inject (about 1,000 short
+        facts); ``batch_size`` also caps the number of facts per request. The requests go one at
+        a time and in order, because parallel injects into one session overwrite each other (do
+        not ``asyncio.gather`` injects on the same session). If a later request fails, the
+        earlier ones have already been applied. A single fact over the limit is sent on its own.
         A fact may carry ``metadata`` (``{"source": "system" | "user"}``), forwarded as-is.
         ``headers`` are extra HTTP headers for these requests only.
         """
         payload = normalize_facts(facts)
-        if batch_size < 1:
+        if batch_size is not None and batch_size < 1:
             raise RainbirdConfigurationError("batch_size must be at least 1")
         response: InjectResponse | None = None
-        for start in range(0, len(payload), batch_size):
-            response = self._send(
-                _ops.inject(self.id, payload[start : start + batch_size]), headers
-            )
+        for batch in batch_facts(payload, max_bytes=MAX_INJECT_BYTES, max_count=batch_size):
+            response = self._send(_ops.inject(self.id, batch), headers)
         assert response is not None  # payload is never empty (normalize_facts guarantees it)
         return response
 

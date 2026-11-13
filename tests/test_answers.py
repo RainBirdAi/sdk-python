@@ -30,7 +30,9 @@ from rainbird_ai import (
     build_skip,
 )
 from rainbird_ai._answers import (
+    MAX_INJECT_BYTES,
     _Skip,
+    batch_facts,
     coerce_value,
     normalize_answers,
     normalize_facts,
@@ -2090,3 +2092,52 @@ class TestFactMetadata:
         sent = fake.sessions[session.id]["facts"]
         assert sent[0] == {**FACT_PAYLOAD, "metadata": {"source": "user"}}
         assert sent[1] == FACT_PAYLOAD
+
+
+def _body_size(batch: list[dict[str, object]]) -> int:
+    """Bytes of the JSON array httpx would send for ``batch``."""
+    return len(json.dumps(batch, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+class TestBatchFacts:
+    FACT = {"subject": "Tom", "relationship": "speaks", "object": "German", "certainty": 100}
+
+    def test_empty_gives_no_batches(self) -> None:
+        assert batch_facts([]) == []
+
+    def test_default_limit_is_100_kb(self) -> None:
+        assert MAX_INJECT_BYTES == 100_000
+
+    def test_a_body_of_exactly_max_bytes_fits(self) -> None:
+        facts = [self.FACT] * 3
+        exact = _body_size(facts)
+        assert batch_facts(facts, max_bytes=exact) == [facts]
+        assert [len(b) for b in batch_facts(facts, max_bytes=exact - 1)] == [2, 1]
+
+    def test_every_batch_fits_and_order_is_kept(self) -> None:
+        facts = [{**self.FACT, "subject": f"P{i}", "object": "x" * (i % 50)} for i in range(500)]
+        batches = batch_facts(facts, max_bytes=2_000)
+        assert all(_body_size(b) <= 2_000 for b in batches)
+        assert [f for b in batches for f in b] == facts
+        # greedy: adding the next fact to any batch would have overflowed it
+        for batch, following in zip(batches, batches[1:], strict=False):
+            assert _body_size([*batch, following[0]]) > 2_000
+
+    def test_sizes_count_utf8_bytes_not_characters(self) -> None:
+        fact = {**self.FACT, "object": "\u00e9" * 10}  # 10 characters, 20 bytes
+        assert batch_facts([fact, fact], max_bytes=_body_size([fact, fact]) - 1) == [[fact], [fact]]
+
+    def test_an_oversized_fact_gets_its_own_batch(self) -> None:
+        big = {**self.FACT, "object": "x" * 500}
+        assert batch_facts([self.FACT, big, self.FACT], max_bytes=200) == [
+            [self.FACT],
+            [big],
+            [self.FACT],
+        ]
+
+    def test_max_count_caps_each_batch(self) -> None:
+        facts = [self.FACT] * 7
+        assert [len(b) for b in batch_facts(facts, max_count=3)] == [3, 3, 1]
+        assert [
+            len(b) for b in batch_facts(facts, max_count=3, max_bytes=_body_size([self.FACT] * 2))
+        ] == [2, 2, 2, 1]

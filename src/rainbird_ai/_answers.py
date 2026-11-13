@@ -22,15 +22,18 @@ import dataclasses
 import datetime as _dt
 import decimal
 import enum
+import json
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, TypeVar
 
 from .errors import InvalidAnswerError, InvalidFactError
 from .models import Answer, Fact, Question, QuestionForm
 
 __all__ = [
+    "MAX_INJECT_BYTES",
     "SKIP",
+    "batch_facts",
     "build_answers",
     "build_skip",
     "coerce_value",
@@ -478,3 +481,48 @@ def normalize_facts(facts: Any) -> list[dict[str, Any]]:
     if not items:
         raise InvalidFactError("facts must not be empty")
     return [_fact_from_any(item).to_payload() for item in items]
+
+
+MAX_INJECT_BYTES = 100_000
+"""Largest ``POST /{sessionID}/inject`` body the SDK sends, in bytes.
+
+Rainbird documents a 100 KB limit per inject request (about 1,000 short facts) and asks for
+batches to be sent one at a time.
+"""
+
+
+def _json_size(value: Any) -> int:
+    """Bytes ``value`` takes in a request body, encoded exactly as httpx (>= 0.28) sends JSON."""
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return len(text.encode("utf-8"))
+
+
+FactT = TypeVar("FactT", bound=Mapping[str, Any])
+
+
+def batch_facts(
+    facts: Sequence[FactT],
+    *,
+    max_bytes: int = MAX_INJECT_BYTES,
+    max_count: int | None = None,
+) -> list[list[FactT]]:
+    """Split fact payloads into consecutive batches for ``POST /{sessionID}/inject``.
+
+    Each batch's JSON array body fits in ``max_bytes`` (and holds at most ``max_count`` facts
+    when given); order is preserved. A single fact bigger than ``max_bytes`` gets a batch of its
+    own, so the server, not the SDK, decides whether it is too large.
+    """
+    batches: list[list[FactT]] = []
+    current: list[FactT] = []
+    size = 2  # the enclosing "[" and "]"
+    for fact in facts:
+        item = _json_size(fact)
+        grown = size + item + (1 if current else 0)  # a "," before every fact but the first
+        if current and (grown > max_bytes or (max_count is not None and len(current) >= max_count)):
+            batches.append(current)
+            current, grown = [], 2 + item
+        current.append(fact)
+        size = grown
+    if current:
+        batches.append(current)
+    return batches

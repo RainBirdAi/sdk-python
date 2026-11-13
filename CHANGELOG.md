@@ -43,6 +43,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   source `rblang`, which stays in request bodies and in `.raw`. `get_map_source()` and
   `KnowledgeMapSource.from_dict()` also accept a `raelog` key, in case the platform renames it.
 - An empty source now raises `RainbirdConfigurationError("raelog must not be empty")`.
+- `inject()` splits long lists by request size instead of by count: each request's JSON body
+  stays within 100 KB (Rainbird's documented limit, about 1,000 short facts), and requests are
+  sent one at a time and in order. `batch_size` now defaults to `None` and, when given, still caps
+  the number of facts per request (the old default was 250, kept as
+  `rainbird_ai.client.MAX_INJECT_BATCH`). A fact bigger than the limit is sent on its own.
 - `validate_raelog()`, `update_draft()` and `create_version()` wait up to 320 seconds for the
   reply by default (the server allows 5 minutes to compile a large map); connecting keeps the
   30-second limit. This applies only to the SDK's own HTTP client and only when you did not pass

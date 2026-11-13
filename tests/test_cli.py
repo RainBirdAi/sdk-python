@@ -1304,11 +1304,12 @@ class TestInject:
         assert "missing.json" in result.err
         assert fake.requests == []
 
-    def test_large_file_is_sent_in_batches_of_250(
+    def test_large_file_is_sent_in_batches_of_at_most_100_kb(
         self, run: Runner, fake: FakeRainbird, tmp_path: Path
     ) -> None:
         seed_session(fake)
-        facts = [{"subject": f"P{i}", "relationship": "likes", "object": "tea"} for i in range(300)]
+        tea = "tea " * 100
+        facts = [{"subject": f"P{i}", "relationship": "likes", "object": tea} for i in range(300)]
         path = tmp_path / "many.json"
         path.write_text(json.dumps(facts), encoding="utf-8")
 
@@ -1317,7 +1318,8 @@ class TestInject:
         assert result.code == 0, result.err
         assert result.out == "injected 300 fact(s): OK\n"
         batches = fake.calls("/inject")
-        assert [len(b.json) for b in batches] == [250, 50]
+        assert len(batches) == 2  # about 135 KB of facts
+        assert sum(len(b.json) for b in batches) == 300
         assert len(fake.sessions[SID]["facts"]) == 300
 
     def test_invalid_fact_in_file_is_a_usage_error(

@@ -22,7 +22,15 @@ from typing import Any, Literal, overload
 import httpx
 
 from . import _ops
-from ._answers import SKIP, build_answers, build_skip, normalize_answers, normalize_facts
+from ._answers import (
+    MAX_INJECT_BYTES,
+    SKIP,
+    batch_facts,
+    build_answers,
+    build_skip,
+    normalize_answers,
+    normalize_facts,
+)
 from ._compat import renamed_argument, warn_renamed
 from ._http import (
     ENV_KM_ID,
@@ -35,7 +43,6 @@ from ._http import (
     async_sleep,
 )
 from .client import (
-    MAX_INJECT_BATCH,
     _check_evidence_mode,
     _check_polling,
     _final_run,
@@ -421,18 +428,18 @@ class AsyncSession:
         self,
         facts: Any,
         *,
-        batch_size: int = MAX_INJECT_BATCH,
+        batch_size: int | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> InjectResponse:
-        """Async version of :meth:`rainbird_ai.Session.inject`."""
+        """Async version of :meth:`rainbird_ai.Session.inject`: the same 100 KB batches, sent one
+        at a time and in order. Do not ``asyncio.gather`` injects on one session; parallel
+        injects into a session overwrite each other."""
         payload = normalize_facts(facts)
-        if batch_size < 1:
+        if batch_size is not None and batch_size < 1:
             raise RainbirdConfigurationError("batch_size must be at least 1")
         response: InjectResponse | None = None
-        for start in range(0, len(payload), batch_size):
-            response = await self._send(
-                _ops.inject(self.id, payload[start : start + batch_size]), headers
-            )
+        for batch in batch_facts(payload, max_bytes=MAX_INJECT_BYTES, max_count=batch_size):
+            response = await self._send(_ops.inject(self.id, batch), headers)
         assert response is not None
         return response
 

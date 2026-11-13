@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import inspect
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -71,6 +72,7 @@ from rainbird_ai import (
     ValidationResult,
 )
 from rainbird_ai import aio as aio_module
+from rainbird_ai._answers import MAX_INJECT_BYTES
 from rainbird_ai.aio import AsyncRainbird, AsyncSession, async_engine_version
 from rainbird_ai.client import MAX_INJECT_BATCH, Rainbird, Session, engine_version
 from tests.conftest import (
@@ -486,18 +488,26 @@ class TestInject:
             {"subject": "E", "relationship": "rel", "object": 3, "certainty": 100},
         ]
 
-    async def test_inject_batches_in_chunks_of_250_by_default(
+    async def test_inject_batches_by_body_size_by_default(
         self, session: AsyncSession, fake: FakeRainbird
     ) -> None:
-        assert MAX_INJECT_BATCH == 250
-        facts = [("Tom", "knows", f"thing-{i}") for i in range(501)]
+        facts = [("Tom", "knows", f"thing-{i}-" + "x" * 200) for i in range(1001)]
         response = await session.inject(facts)
         calls = fake.calls("inject")
-        assert [len(c.json) for c in calls] == [250, 250, 1]
+        assert len(calls) > 1
         assert all(c.path == f"/{session.id}/inject" for c in calls)
+        for call in calls:
+            body = json.dumps(call.json, ensure_ascii=False, separators=(",", ":"))
+            assert len(body.encode()) <= MAX_INJECT_BYTES
         stored = fake.sessions[session.id]["facts"]
-        assert [f["object"] for f in stored] == [f"thing-{i}" for i in range(501)]
+        assert [f["object"] for f in stored] == [f"thing-{i}-" + "x" * 200 for i in range(1001)]
         assert response.ok
+
+    async def test_inject_small_list_is_one_request(
+        self, session: AsyncSession, fake: FakeRainbird
+    ) -> None:
+        await session.inject([("Tom", "knows", f"thing-{i}") for i in range(501)])
+        assert [len(c.json) for c in fake.calls("inject")] == [501]
 
     async def test_inject_custom_batch_size_preserves_order(
         self, session: AsyncSession, fake: FakeRainbird
@@ -2538,7 +2548,8 @@ class TestSyncAsyncParity:
     def test_inject_batch_default_is_shared(self) -> None:
         sync_default = inspect.signature(Session.inject).parameters["batch_size"].default
         async_default = inspect.signature(AsyncSession.inject).parameters["batch_size"].default
-        assert sync_default == async_default == MAX_INJECT_BATCH == 250
+        assert sync_default is async_default is None  # batches are sized by bytes
+        assert MAX_INJECT_BATCH == 250  # the old count default stays importable
 
     def test_module_exports(self) -> None:
         assert aio_module.__all__ == [

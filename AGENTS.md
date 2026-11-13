@@ -159,7 +159,7 @@ State: `id` (session id), `km_id`, `km_version_id`, `context_id`, `start_respons
 `pending_question -> Question | None`, `result -> ResultResponse | None`. State is updated only
 after a successful `query/respond/answer/skip/undo`.
 
-- `inject(facts, *, batch_size=250) -> InjectResponse` - `POST /{sid}/inject`. Accepts one or many of: `Fact`, `{"subject","relationship","object"[,"certainty"]}`, `("s","r","o"[,certainty])`. Objects in all three forms are coerced like answers (section 8: `date`/`datetime` -> `"YYYY-MM-DD"`, `Decimal` -> number, enum -> `.value`; `None`/dict/list/NaN/infinity -> `InvalidAnswerError`) and certainty is validated (`InvalidFactError`). A 3/4-item tuple or list whose items are none of `Fact`/dict/list/tuple/set is one fact, so `("Tom", "lives in", Country.DE)` works. Lists are chunked into batches of `batch_size` (Rainbird recommends <= 250); returns the last batch's response (`.ok`).
+- `inject(facts, *, batch_size=None) -> InjectResponse` - `POST /{sid}/inject`. Accepts one or many of: `Fact`, `{"subject","relationship","object"[,"certainty"]}`, `("s","r","o"[,certainty])`. Objects in all three forms are coerced like answers (section 8: `date`/`datetime` -> `"YYYY-MM-DD"`, `Decimal` -> number, enum -> `.value`; `None`/dict/list/NaN/infinity -> `InvalidAnswerError`) and certainty is validated (`InvalidFactError`). A 3/4-item tuple or list whose items are none of `Fact`/dict/list/tuple/set is one fact, so `("Tom", "lives in", Country.DE)` works. Lists are split into requests of at most 100 KB of JSON (`MAX_INJECT_BYTES`, Rainbird's documented limit, about 1,000 short facts), sent one at a time and in order; `batch_size` also caps the facts per request. A fact over the limit is sent alone. Returns the last request's response (`.ok`); if one fails, earlier batches are already applied.
 - `inject_fact(subject, relationship, object, certainty=100) -> InjectResponse`.
 - `query(relationship, *, subject=None, object=None) -> QueryResponse` - `POST /{sid}/query`. Give subject, object or both; `relationship` is required (`RainbirdConfigurationError` if empty).
 - `answer(value, *, certainty=100, question=None, strict=True) -> QueryResponse` - builds the correct payload for `question` (default `pending_question`, else `NoPendingQuestionError`) from a plain Python value (section 8) and sends `POST /{sid}/response`.
@@ -455,6 +455,7 @@ failure 500 `{"error": {"type": "UNHANDLED", "trace": "<uuid>"}}`, which `.messa
 22. Retrying `POST` on 502/504 yourself, or setting `post_retry_statuses` to include them, without accepting that the answer may be applied twice (section 11).
 23. Passing a saved version's own id (`MapVersion.km_version_id`, `uuid`) to `update_draft()`, `create_version()` or `set_live()`: they take the map's `kmID` and answer 404 otherwise.
 24. Treating `update_draft()` like `validate_raelog()`: invalid Raelog is not a returned report but `MapCompileError`, and nothing is saved.
+25. Running `inject()` calls on the same session concurrently (for example `asyncio.gather`): parallel injects into one session overwrite each other. Different sessions in parallel are fine.
 
 ## 14. References
 
