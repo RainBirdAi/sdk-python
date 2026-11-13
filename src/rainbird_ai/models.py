@@ -19,6 +19,7 @@ import copy
 import datetime as _dt
 import enum
 import math
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -1572,6 +1573,10 @@ class ReadmeAdded(_RawMixin):
         return cls(km_id=str(_get(data, "kmID", default=km_id) or km_id), raw=data)
 
 
+# "Line: 1 - ...", "line 4: ...": a compiler message that already names its line.
+_LINE_PREFIX = re.compile(r"\s*line\s*:?\s*(\d+)\b", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class ValidationMessage(_RawMixin):
     """One compiler error or warning from ``POST /validate``; ``line`` is ``None`` when the
@@ -1592,7 +1597,14 @@ class ValidationMessage(_RawMixin):
         )
 
     def __str__(self) -> str:
-        return f"line {self.line}: {self.message}" if self.line is not None else self.message
+        """``"line N: message"``, or the message alone when it has no line or already starts
+        with that line number (the compiler often writes ``"Line: 1 - Expected ..."``)."""
+        if self.line is None:
+            return self.message
+        stated = _LINE_PREFIX.match(self.message)
+        if stated and int(stated.group(1)) == self.line:
+            return self.message
+        return f"line {self.line}: {self.message}"
 
 
 @dataclass(frozen=True)

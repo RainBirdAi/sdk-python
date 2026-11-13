@@ -56,6 +56,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `get_map_source()` (`GET /analysis/file/{kmID}`) is no longer labelled undocumented: the
   endpoint is in the OpenAPI specification. Its `concepts` and `relationships` are saved Studio
   data, which maps created through the API may lack.
+- `str(ValidationMessage)` (and the CLI's `map validate` output) no longer repeats the line
+  number when the compiler's message already starts with it: `Line: 1 - Expected ...` instead of
+  `line 1: Line: 1 - Expected ...`.
 - `create_map()` docs: when the Raelog does not compile, Rainbird answers HTTP 201 and keeps the
   map (its ids are in `KnowledgeMapError.body`); a description containing `,` or `;` is rejected
   with `DESCRIPTION_ERROR`.

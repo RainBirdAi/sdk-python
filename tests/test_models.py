@@ -2439,6 +2439,24 @@ class TestValidationModels:
         assert ValidationMessage.from_dict({"message": "m", "line": "twelve"}).line is None
         assert str(ValidationMessage.from_dict({"message": "m", "line": 3})) == "line 3: m"
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'Line: 1 - Expected "<!--" but "n" found.',  # the live compiler's wording
+            "line 1: unexpected token",
+            "  LINE 1 - unexpected token",
+        ],
+    )
+    def test_str_does_not_repeat_a_line_the_message_already_names(self, text: str) -> None:
+        assert str(ValidationMessage(text, 1)) == text
+
+    def test_str_keeps_the_prefix_when_the_message_names_another_line(self) -> None:
+        assert str(ValidationMessage("Line: 7 - x", 1)) == "line 1: Line: 7 - x"
+        assert str(ValidationMessage("Line 10 - x", 1)) == "line 1: Line 10 - x"
+        assert (
+            str(ValidationMessage("lines 1 to 3 are empty", 1)) == "line 1: lines 1 to 3 are empty"
+        )
+
     def test_valid_is_false_unless_the_body_says_true(self) -> None:
         assert ValidationResult.from_dict({}).valid is False
         assert ValidationResult.from_dict({"valid": "true"}).valid is True
