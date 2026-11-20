@@ -570,11 +570,18 @@ def map_source(
     )
 
 
-def create_map(name: str, raelog: str, description: str | None = None) -> Request[CreateMapResult]:
+def create_map(
+    name: str,
+    raelog: str,
+    description: str | None = None,
+    *,
+    evidence_security: bool | None = None,
+) -> Request[CreateMapResult]:
     """``POST /maps``: create a knowledge map from Raelog. Not in the public OpenAPI spec.
 
-    The body is ``{"rblang": ..., "name": ..., "description": ...}`` (the API still calls the
-    Raelog source ``rblang``); ``description`` is sent only when given.
+    The body is ``{"rblang": ..., "name": ..., "description": ..., "evidenceSecurity": ...}``
+    (the API still calls the Raelog source ``rblang``); ``description`` and
+    ``evidenceSecurity`` are sent only when given. Left out, evidence security is on.
 
     When the Raelog fails to parse, Rainbird still creates and keeps the map and answers HTTP
     201 with its ``kmID`` and ``id`` plus an ``error`` key; the parser turns that into
@@ -583,6 +590,11 @@ def create_map(name: str, raelog: str, description: str | None = None) -> Reques
     """
     clean_name = _require(name, "name")
     clean_raelog = _require(raelog, "raelog")
+    if evidence_security is not None and not isinstance(evidence_security, bool):
+        # The server reads a JSON boolean; "false" or 0 would fail there, not here.
+        raise RainbirdConfigurationError(
+            f"evidence_security must be True, False or None, got {evidence_security!r}"
+        )
 
     def parse(response: httpx.Response) -> CreateMapResult:
         data = _object(response)
@@ -609,6 +621,8 @@ def create_map(name: str, raelog: str, description: str | None = None) -> Reques
     body: dict[str, Any] = {"rblang": clean_raelog, "name": clean_name}
     if description is not None:
         body["description"] = description
+    if evidence_security is not None:
+        body["evidenceSecurity"] = evidence_security
     return Request(method="POST", path="maps", json=body, headers=_V1_HEADERS, parse=parse)
 
 

@@ -296,11 +296,14 @@ class AsyncRainbird:
         raelog: str | None = None,
         description: str | None = None,
         *,
+        evidence_security: bool | None = None,
         rblang: str | None = None,
     ) -> CreateMapResult:
         """Async version of :meth:`rainbird_ai.Rainbird.create_map` (undocumented endpoint)."""
         source = renamed_argument(raelog, rblang, new="raelog", old="rblang")
-        result: CreateMapResult = await self._send(_ops.create_map(name, source or "", description))
+        result: CreateMapResult = await self._send(
+            _ops.create_map(name, source or "", description, evidence_security=evidence_security)
+        )
         return result
 
     # -- knowledge map tests, readme and validation (undocumented endpoints) -----------

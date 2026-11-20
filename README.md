@@ -548,7 +548,14 @@ created = rb.create_map("Languages", raelog, description="Who speaks what")   # 
 created.km_id                                   # GUID to pass to rb.start()
 created.id                                      # Rainbird's numeric id
 created.description                             # optional; sent only when you pass it
+
+rb.create_map("Open languages", raelog, evidence_security=False)  # evidence readable without a key
 ```
+
+New maps have evidence security on, so fetching their evidence needs the map's evidence key.
+`evidence_security=False` creates the map with it off (sent as `"evidenceSecurity": false`); leave
+it out to keep Rainbird's default. It needs engine 4.124.0 or later (an older engine ignores the
+field and the map stays secured), and the API cannot change it afterwards; Studio can.
 
 When the Raelog does not compile, Rainbird still creates and keeps the map: it answers HTTP 201
 with the map's `kmID` and `id` plus an `error` key. The SDK turns that into `KnowledgeMapError`
@@ -717,6 +724,7 @@ rainbird interact "Tom lives in Germany. What does Tom speak?"
 rainbird interactions --session SID --format csv
 rainbird map get KM_ID --out map.raelog                       # GET /analysis/file/{kmID}
 rainbird map create --name "My map" --file map.raelog --description "Claims triage"   # --description is optional
+rainbird map create --name "Open map" --file map.raelog --no-evidence-security   # evidence readable without a key
 rainbird map validate --file map.raelog                       # exit 4 if the Raelog is invalid
 rainbird map update-draft KM_ID --file map.raelog             # save the draft; exit 4 if invalid
 rainbird map save-version KM_ID --message "Release 12"        # draft -> next numbered version

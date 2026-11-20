@@ -390,12 +390,20 @@ class Rainbird:
         raelog: str | None = None,
         description: str | None = None,
         *,
+        evidence_security: bool | None = None,
         rblang: str | None = None,
     ) -> CreateMapResult:
         """Create a knowledge map from Raelog via ``POST /maps``.
 
-        The body is ``{"rblang", "name", "description"}`` (the API still calls the Raelog
-        source ``rblang``); ``description`` is optional and sent only when given.
+        The body is ``{"rblang", "name", "description", "evidenceSecurity"}`` (the API still
+        calls the Raelog source ``rblang``); ``description`` is optional and sent only when given.
+
+        ``evidence_security=False`` creates the map with evidence security off, so its evidence
+        can be fetched without an evidence key. Left as ``None`` the field is not sent and
+        Rainbird turns security on, as it does for every new map; anything other than a bool
+        raises :class:`~rainbird_ai.RainbirdConfigurationError`. The setting cannot be changed
+        through the API afterwards (use Studio). It needs engine 4.124.0 or later; an older
+        engine ignores the field and the map's evidence stays secured.
 
         Raises :class:`~rainbird_ai.errors.KnowledgeMapError` when the Raelog does not compile.
         Rainbird still creates and keeps the map in that case (HTTP 201 with its ``kmID``, ``id``
@@ -407,7 +415,9 @@ class Rainbird:
         This endpoint is not in the public OpenAPI specification and may change.
         """
         source = renamed_argument(raelog, rblang, new="raelog", old="rblang")
-        result: CreateMapResult = self._send(_ops.create_map(name, source or "", description))
+        result: CreateMapResult = self._send(
+            _ops.create_map(name, source or "", description, evidence_security=evidence_security)
+        )
         return result
 
     # -- knowledge map tests, readme and validation (undocumented endpoints) -----------

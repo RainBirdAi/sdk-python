@@ -2025,6 +2025,19 @@ class TestMapCreate:
             "description": "Who speaks what",
         }
 
+    @pytest.mark.parametrize(
+        ("flag", "value"), [("--no-evidence-security", False), ("--evidence-security", True)]
+    )
+    def test_evidence_security_flag(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path, flag: str, value: bool
+    ) -> None:
+        path = tmp_path / "map.raelog"
+        path.write_text(RBLANG, encoding="utf-8")
+        result = run("map", "create", "--name", "My map", flag, "--file", str(path))
+        assert result.code == 0, result.err
+        assert result.out == NEW_KM_ID + "\n"
+        assert fake.last.json == {"rblang": RBLANG, "name": "My map", "evidenceSecurity": value}
+
     def test_json_output(self, run: Runner, fake: FakeRainbird, tmp_path: Path) -> None:
         path = tmp_path / "map.rbl"
         path.write_text(RBLANG, encoding="utf-8")

@@ -2142,6 +2142,27 @@ class TestKnowledgeMaps:
         client.create_map("New map", RBLANG)
         assert "description" not in fake.last.json
 
+    @pytest.mark.parametrize("value", [False, True])
+    def test_create_map_sends_evidence_security_when_given(
+        self, client: Rainbird, fake: FakeRainbird, value: bool
+    ) -> None:
+        client.create_map("New map", RBLANG, evidence_security=value)
+        assert fake.last.json == {"rblang": RBLANG, "name": "New map", "evidenceSecurity": value}
+
+    def test_create_map_leaves_evidence_security_to_the_server(
+        self, client: Rainbird, fake: FakeRainbird
+    ) -> None:
+        client.create_map("New map", RBLANG, "Who speaks what", evidence_security=None)
+        assert "evidenceSecurity" not in fake.last.json
+
+    @pytest.mark.parametrize("bad", ["false", 0, 1, "no"])
+    def test_create_map_rejects_a_non_bool_evidence_security(
+        self, client: Rainbird, fake: FakeRainbird, bad: object
+    ) -> None:
+        with pytest.raises(RainbirdConfigurationError, match="evidence_security"):
+            client.create_map("New map", RBLANG, evidence_security=bad)  # type: ignore[arg-type]
+        assert fake.requests == []
+
     def test_create_map_result_description(self, client: Rainbird, fake: FakeRainbird) -> None:
         # Falls back to the argument when the response does not echo it ...
         created = client.create_map("New map", RBLANG, description="Who speaks what")

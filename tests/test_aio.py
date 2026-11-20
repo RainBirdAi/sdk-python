@@ -2025,6 +2025,17 @@ class TestKnowledgeMaps:
         }
         assert result.description == "Who speaks what"
 
+    async def test_create_map_evidence_security(
+        self, rb: AsyncRainbird, fake: FakeRainbird
+    ) -> None:
+        await rb.create_map("New map", RBLANG, evidence_security=False)
+        assert fake.last.json == {"rblang": RBLANG, "name": "New map", "evidenceSecurity": False}
+        await rb.create_map("New map", RBLANG)
+        assert "evidenceSecurity" not in fake.last.json
+        with pytest.raises(RainbirdConfigurationError, match="evidence_security"):
+            await rb.create_map("New map", RBLANG, evidence_security="false")  # type: ignore[arg-type]
+        assert len(fake.calls("maps")) == 2
+
     async def test_create_map_parse_failure_raises_knowledge_map_error(
         self, rb: AsyncRainbird, fake: FakeRainbird
     ) -> None:
