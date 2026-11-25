@@ -593,7 +593,8 @@ class AsyncSession:
         max_depth: int | None = None,
         evidence_key: str | None = None,
     ) -> AsyncIterator[Evidence]:
-        """Async generator version of :meth:`iter_evidence_tree` (one request per node)."""
+        """Async generator version of :meth:`rainbird_ai.Session.iter_evidence_tree` (one request
+        per node)."""
         async for node in self._walk_evidence(fact_id, max_depth, evidence_key, {}):
             yield node
 

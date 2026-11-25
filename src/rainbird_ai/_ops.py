@@ -56,9 +56,9 @@ from .models import (
     parse_query_response,
 )
 
-# /nl/*, /maps and the map-management endpoints (/maps/{kmID}/..., /runs, /validate).
 T = TypeVar("T")
 
+# /nl/*, /maps and the map-management endpoints (/maps/{kmID}/..., /runs, /validate).
 _V1_HEADERS = {"Version": NL_VERSION}
 # Default HTTP timeout for calls that compile a map. The server allows 5 minutes for very large
 # maps, so wait a little longer and let its own reply (or timeout error) arrive first.
