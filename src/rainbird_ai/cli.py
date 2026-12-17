@@ -332,7 +332,7 @@ def _load_facts(args: argparse.Namespace) -> list[Any]:
         facts.extend(loaded)
     if facts:
         try:
-            encode_inject_facts(normalize_facts(facts))  # includes the per-request size limit
+            encode_inject_facts(normalize_facts(facts))
         except (InvalidFactError, InvalidAnswerError) as exc:
             _die(f"invalid fact: {exc}", EXIT_USAGE)
     return facts

@@ -264,7 +264,7 @@ class Rainbird:
         query = _ops.query_body(relationship, subject=subject, object=object)
         payload = normalize_facts(facts) if facts else None
         if payload:
-            _ops.encode_inject_facts(payload)  # an oversized fact fails here, not after start()
+            _ops.encode_inject_facts(payload)
         session = self.start(km_id, use_draft=use_draft, version=version, context_id=context_id)
         if payload:
             session.inject(payload)
