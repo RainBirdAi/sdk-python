@@ -41,7 +41,7 @@ from typing import Any, NoReturn, TextIO
 
 from ._answers import SKIP, normalize_facts
 from ._http import UNSET, Unset, env_api_key
-from ._ops import map_version_param, suite_payload
+from ._ops import MAX_VERSION_MESSAGE, map_version_param, suite_payload
 from ._version import __version__
 from .client import Rainbird, Session, engine_version
 from .errors import (
@@ -680,6 +680,8 @@ def cmd_map_update_draft(args: argparse.Namespace) -> None:
 
 
 def cmd_map_save_version(args: argparse.Namespace) -> None:
+    if args.message is not None and len(args.message) > MAX_VERSION_MESSAGE:
+        _die(f"--message is longer than {MAX_VERSION_MESSAGE} characters", EXIT_USAGE)
     with _client(args) as rb:
         try:
             result = rb.create_version(args.km_id, args.message)

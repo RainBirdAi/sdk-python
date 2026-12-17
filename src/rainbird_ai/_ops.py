@@ -18,6 +18,7 @@ from ._answers import coerce_value
 from ._http import (
     NL_VERSION,
     Request,
+    _request_of,
     clean_key,
     extract_error_messages,
     json_body,
@@ -27,6 +28,7 @@ from ._http import (
 from .errors import (
     InvalidFactError,
     KnowledgeMapError,
+    MapCompileError,
     NaturalLanguageError,
     RainbirdConfigurationError,
     UnexpectedResponseError,
@@ -593,6 +595,28 @@ def _validation(response: httpx.Response) -> ValidationResult:
     return ValidationResult.from_dict(data)
 
 
+def _saved_draft(response: httpx.Response) -> ValidationResult:
+    """Parser for ``PUT /maps/{kmID}/draft``: a 2xx must report ``valid: true``.
+
+    The engine answers 400 for Raelog that does not compile (raised as ``MapCompileError`` by
+    the transport). Should a 2xx ever say ``"valid": false``, raise the same error rather than
+    return a report that callers could mistake for a saved draft.
+    """
+    result = _validation(response)
+    if result.valid is not True:
+        errors = [str(error) for error in result.errors]
+        request = _request_of(response)
+        raise MapCompileError(
+            f"Raelog does not compile: {'; '.join(errors) or 'no error given'}",
+            status_code=response.status_code,
+            errors=errors,
+            body=result.raw,
+            method=request.method if request else None,
+            url=str(request.url) if request else None,
+        )
+    return result
+
+
 def validate_raelog(raelog: str) -> Request[ValidationResult]:
     """``POST /validate``: compile Raelog without storing it (the body key is still ``rblang``).
 
@@ -645,7 +669,7 @@ def update_draft(km_id: str, raelog: str) -> Request[ValidationResult]:
         path=f"maps/{segment}/draft",
         json=body,
         headers=_V1_HEADERS,
-        parse=_validation,
+        parse=_saved_draft,
         timeout=COMPILE_TIMEOUT,
     )
 

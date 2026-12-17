@@ -433,7 +433,7 @@ RainbirdError
 ├── NoPendingQuestionError          answer() with nothing to answer
 ├── InvalidAnswerError              answer does not fit the pending question
 ├── InvalidFactError                fact payload is malformed
-├── KnowledgeMapError               /maps accepted the request but rejected the Raelog
+├── KnowledgeMapError               /maps created the map, but its Raelog does not compile
 ├── NaturalLanguageError            /nl/* endpoint returned an error object
 ├── TestRunFailedError              a knowledge map test run ended with status "failed"
 ├── RainbirdTransportError
@@ -443,6 +443,7 @@ RainbirdError
 ├── UnexpectedResponseError         2xx body that is not JSON or not the documented shape
 └── RainbirdAPIError                non-2xx HTTP response
     ├── BadRequestError             400
+    │   └── MapCompileError         400 with a compiler report (update_draft, create_version)
     ├── AuthenticationError         401
     ├── PermissionDeniedError       403
     ├── NotFoundError               404
