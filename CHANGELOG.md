@@ -50,9 +50,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it measures are the bytes it sends. `batch_size` now defaults to `None` and, when given, still
   caps the number of facts per request (the old default was 250). Every fact is checked before
   the first request: one too big for a request on its own, or one JSON cannot carry, raises
-  `InvalidFactError` and nothing is sent.
+  `InvalidFactError` and nothing is sent. `decide()` and the CLI run the same check before
+  starting a session (in the CLI it is a usage error, exit 2). `batch_size` must be an int of 1 or
+  more; `2.5` or `True` raise `RainbirdConfigurationError`.
 - Concurrent `inject()` calls on the same `AsyncSession` now wait for each other instead of
-  interleaving their batches (parallel injects into one session overwrite each other).
+  interleaving their batches (parallel injects into one session overwrite each other). The lock
+  covers `inject()` only, so await an inject before querying.
 - `validate_raelog()`, `update_draft()` and `create_version()` wait up to 320 seconds for the
   reply by default (the server allows 5 minutes to compile a large map); connecting keeps the
   30-second limit. This applies only to the SDK's own HTTP client and only when you did not pass

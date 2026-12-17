@@ -356,8 +356,9 @@ asyncio.run(main())
 Running several sessions concurrently is fine (`asyncio.gather` over different sessions).
 Parallel injects into **one** session overwrite each other on the server, so concurrent
 `inject()` calls on the same `AsyncSession` wait for each other, and each sends its batches one
-at a time. Two `AsyncSession` objects for the same session id (for example from `resume()`) do
-not share that lock, so keep one per session.
+at a time. The lock covers `inject()` only: a `query()` or `answer()` run alongside an inject
+can land between two of its batches, so await the inject first. Two `AsyncSession` objects for
+the same session id (for example from `resume()`) do not share that lock, so keep one per session.
 
 ## Configuration
 

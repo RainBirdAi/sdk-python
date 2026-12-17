@@ -1334,6 +1334,17 @@ class TestInject:
         assert "missing required field(s): relationship" in result.err
         assert fake.requests == []
 
+    def test_oversized_fact_is_a_usage_error_before_any_request(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "big.json"
+        big = {"subject": "Tom", "relationship": "note", "object": "x" * 200_000}
+        path.write_text(json.dumps([big]), encoding="utf-8")
+        result = run("query", "-r", "speaks", "-s", "Tom", "--km-id", KM_ID, "--file", str(path))
+        assert result.code == 2  # refused locally, before the session is started
+        assert result.err.startswith("rainbird: invalid fact: fact 0 is ")
+        assert fake.requests == []
+
     def test_malformed_json_file_is_a_usage_error(
         self, run: Runner, fake: FakeRainbird, tmp_path: Path
     ) -> None:

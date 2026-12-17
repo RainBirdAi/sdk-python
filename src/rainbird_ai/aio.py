@@ -200,6 +200,8 @@ class AsyncRainbird:
         # Validate the query and the facts before starting a session that would be left unused.
         query = _ops.query_body(relationship, subject=subject, object=object)
         payload = normalize_facts(facts) if facts else None
+        if payload:
+            _ops.encode_inject_facts(payload)  # an oversized fact fails here, not after start()
         session = await self.start(
             km_id, use_draft=use_draft, version=version, context_id=context_id
         )
@@ -435,7 +437,9 @@ class AsyncSession:
         """Async version of :meth:`rainbird_ai.Session.inject`: the same 100 KB batches, sent one
         at a time and in order. Concurrent ``inject()`` calls on the same ``AsyncSession`` (for
         example under ``asyncio.gather``) wait for each other instead of interleaving, because
-        parallel injects into one session overwrite each other."""
+        parallel injects into one session overwrite each other. The lock covers ``inject()``
+        only: a ``query()``/``answer()`` run alongside it can still land between two batches,
+        so await the inject before querying."""
         requests = _ops.inject_batches(self.id, normalize_facts(facts), batch_size=batch_size)
         if self._inject_lock is None:  # created on first use, inside the event loop
             self._inject_lock = async_lock()
