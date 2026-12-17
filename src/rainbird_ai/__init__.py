@@ -1,4 +1,6 @@
-"""Rainbird Python SDK.
+"""rainbird-ai: the Python SDK for Rae, Rainbird's decision-model platform.
+
+It calls the Rainbird REST API; a decision model is a "knowledge map" there (``kmID``).
 
 Quick start::
 
@@ -48,6 +50,7 @@ from .errors import (
     UnexpectedResponseError,
 )
 from .models import (
+    EVIDENCE_VIEWER_URL,
     Answer,
     Concept,
     Condition,
@@ -98,6 +101,7 @@ __all__ = [
     "DEFAULT_BASE_URL",
     "ENGINE_BETA",
     "ENGINE_CORE",
+    "EVIDENCE_VIEWER_URL",
     "NO_RETRY",
     "SKIP",
     "UNSET",

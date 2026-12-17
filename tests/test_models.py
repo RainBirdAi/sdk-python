@@ -728,7 +728,7 @@ class TestEnvironment:
     def test_client_studio_url_and_evidence_link(self, client: Rainbird) -> None:
         assert client.studio_url == "https://fake.rainbird.ai"
         url = client.evidence_url("S1", "WA:RF:abc")
-        assert url == f"https://fake.rainbird.ai/evidence?id=WA:RF:abc&api={BASE_URL}&sid=S1"
+        assert url == f"https://evidence.raelog.ai/?id=WA:RF:abc&api={BASE_URL}&sid=S1"
 
 
 # --------------------------------------------------------------------------- QuestionForm / FactSource
@@ -2176,9 +2176,9 @@ class TestKnowledgeMapSource:
     def test_fixture_with_km_id_argument(self) -> None:
         src = KnowledgeMapSource.from_dict(MAP_SOURCE, km_id=KM_ID)
         assert src.km_id == KM_ID
-        assert src.rblang == RBLANG
-        assert src.rblang.startswith("<?xml")
-        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in src.rblang
+        assert src.raelog == RBLANG
+        assert src.raelog.startswith("<?xml")
+        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in src.raelog
         assert src.concepts == MAP_SOURCE["concepts"]
         assert src.relationships == MAP_SOURCE["rels"]
         assert src.raw is MAP_SOURCE
@@ -2201,9 +2201,9 @@ class TestKnowledgeMapSource:
     def test_no_id_anywhere_is_empty_string(self) -> None:
         assert KnowledgeMapSource.from_dict({"rblang": "<x/>"}).km_id == ""
 
-    def test_missing_rblang_and_lists(self) -> None:
+    def test_missing_raelog_and_lists(self) -> None:
         src = KnowledgeMapSource.from_dict({}, km_id="k")
-        assert src.rblang == ""
+        assert src.raelog == ""
         assert src.concepts == []
         assert src.relationships == []
 
@@ -2438,6 +2438,24 @@ class TestValidationModels:
         assert ValidationMessage.from_dict({"message": "m", "line": "12"}).line == 12
         assert ValidationMessage.from_dict({"message": "m", "line": "twelve"}).line is None
         assert str(ValidationMessage.from_dict({"message": "m", "line": 3})) == "line 3: m"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'Line: 1 - Expected "<!--" but "n" found.',  # the live compiler's wording
+            "line 1: unexpected token",
+            "  LINE 1 - unexpected token",
+        ],
+    )
+    def test_str_does_not_repeat_a_line_the_message_already_names(self, text: str) -> None:
+        assert str(ValidationMessage(text, 1)) == text
+
+    def test_str_keeps_the_prefix_when_the_message_names_another_line(self) -> None:
+        assert str(ValidationMessage("Line: 7 - x", 1)) == "line 1: Line: 7 - x"
+        assert str(ValidationMessage("Line 10 - x", 1)) == "line 1: Line 10 - x"
+        assert (
+            str(ValidationMessage("lines 1 to 3 are empty", 1)) == "line 1: lines 1 to 3 are empty"
+        )
 
     def test_valid_is_false_unless_the_body_says_true(self) -> None:
         assert ValidationResult.from_dict({}).valid is False
@@ -2832,7 +2850,7 @@ class TestModelsThroughClient:
         assert fake.last.path == f"/analysis/file/{KM_ID}"
         assert isinstance(source, KnowledgeMapSource)
         assert source.km_id == KM_ID  # body has no id; falls back to the requested one
-        assert source.rblang == RBLANG
+        assert source.raelog == RBLANG
         assert [c["name"] for c in source.concepts] == ["Person", "Language"]
         assert [r["name"] for r in source.relationships] == ["speaks"]
 

@@ -1424,14 +1424,23 @@ class TestEvidence:
         assert [n.fact_id for n in eager] == [n.fact_id for n in lazy]
 
     async def test_evidence_url(self, session: AsyncSession, rb: AsyncRainbird) -> None:
-        expected = f"{STUDIO_URL}/evidence?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
+        expected = f"https://evidence.raelog.ai/?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
         assert session.evidence_url(ROOT_FACT) == expected
         assert rb.evidence_url(session.id, ROOT_FACT) == expected
         assert not inspect.iscoroutinefunction(AsyncSession.evidence_url)
         assert not inspect.iscoroutinefunction(AsyncRainbird.evidence_url)
 
-    async def test_evidence_url_custom_studio(self, session: AsyncSession) -> None:
-        url = session.evidence_url(ROOT_FACT, studio_url="https://acme.rainbird.ai/")
+    async def test_evidence_url_custom_viewer(self, session: AsyncSession) -> None:
+        url = session.evidence_url(ROOT_FACT, viewer_url="https://viewer.example.com/")
+        assert url == f"https://viewer.example.com/?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
+
+    async def test_evidence_url_custom_studio_is_deprecated(
+        self, session: AsyncSession, rb: AsyncRainbird
+    ) -> None:
+        with pytest.warns(DeprecationWarning, match="Evidence Tree v1") as record:
+            url = session.evidence_url(ROOT_FACT, studio_url="https://acme.rainbird.ai/")
+            rb.evidence_url(session.id, ROOT_FACT, studio_url="https://acme.rainbird.ai/")
+        assert [w.filename for w in record] == [__file__, __file__]
         assert (
             url
             == f"https://acme.rainbird.ai/evidence?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
@@ -1945,8 +1954,8 @@ class TestKnowledgeMaps:
         source = await rb.get_map_source(KM_ID)
         assert isinstance(source, KnowledgeMapSource)
         assert source.km_id == KM_ID
-        assert source.rblang == RBLANG
-        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in source.rblang
+        assert source.raelog == RBLANG
+        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in source.raelog
         assert [c["name"] for c in source.concepts] == ["Person", "Language"]
         assert source.relationships == [
             {"name": "speaks", "subject": "Person", "object": "Language"}
@@ -2033,7 +2042,7 @@ class TestKnowledgeMaps:
     ) -> None:
         with pytest.raises(RainbirdConfigurationError, match="name"):
             await rb.create_map("", RBLANG)
-        with pytest.raises(RainbirdConfigurationError, match="rblang"):
+        with pytest.raises(RainbirdConfigurationError, match="raelog"):
             await rb.create_map("Name", "  ")
         assert fake.requests == []
 
@@ -2176,20 +2185,20 @@ class TestReadmeAndValidation:
             await rb.add_readme(KM_ID, " ")
         assert fake.requests == []
 
-    async def test_validate_rblang(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
-        result = await rb.validate_rblang(RBLANG)
+    async def test_validate_raelog(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
+        result = await rb.validate_raelog(RBLANG)
         assert isinstance(result, ValidationResult)
         assert result.valid and len(result.warnings) == 2
         assert fake.last.path == "/validate"
         assert fake.last.headers["version"] == "v1"
-        invalid = await rb.validate_rblang("<kb/>")
+        invalid = await rb.validate_raelog("<kb/>")
         assert not invalid.valid
         assert invalid.raw == VALIDATE_ERROR
 
-    async def test_validate_rblang_413(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
+    async def test_validate_raelog_413(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
         fake.fail_next(413, {"error": "rblang is too large to validate"})
         with pytest.raises(RequestTooLargeError, match="too large to validate"):
-            await rb.validate_rblang(RBLANG)
+            await rb.validate_raelog(RBLANG)
 
 
 # --------------------------------------------------------------------------- error mapping
@@ -2643,7 +2652,7 @@ class TestDecideAsync:
         assert decision.session.id == decision.session_id
         assert [r.path.rsplit("/", 1)[-1] for r in fake.requests] == [KM_ID, "inject", "query"]
         assert decision.evidence_url == (
-            f"{STUDIO_URL}/evidence?id={ROOT_FACT}&api={BASE_URL}&sid={decision.session_id}"
+            f"https://evidence.raelog.ai/?id={ROOT_FACT}&api={BASE_URL}&sid={decision.session_id}"
         )
 
     @pytest.mark.parametrize(

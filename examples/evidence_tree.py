@@ -3,7 +3,7 @@
 Every ``ResultItem`` carries a ``fact_id``. ``session.evidence_tree(fact_id)`` fetches its
 evidence node and, breadth-first, every node its conditions (and expression functions) refer
 to, each once and root first. This script re-nests them like ``rainbird evidence --tree``
-(fetched conditions become child nodes, the rest ``- ...`` lines) and prints the Studio link.
+(fetched conditions become child nodes, the rest ``- ...`` lines) and prints the Evidence Tree link.
 
 Environment variables:
     RAINBIRD_API_KEY       API key (Rainbird Studio > knowledge map > Publish)
@@ -75,7 +75,7 @@ def main() -> None:
         # One GET /analysis/evidence/{factID}/{sid} per node; max_depth=1 = direct conditions only
         nodes = {node.fact_id: node for node in session.evidence_tree(best.fact_id)}
         print_tree(nodes, best.fact_id, 0, set())
-        print(f"\nopen in Studio: {session.evidence_url(best.fact_id)}")
+        print(f"\nopen in the Evidence Tree viewer: {session.evidence_url(best.fact_id)}")
 
 
 if __name__ == "__main__":

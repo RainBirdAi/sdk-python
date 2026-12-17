@@ -3,8 +3,9 @@
 ``rb.decide(relationship, km_id=..., subject=..., facts=[...])`` starts a session, injects the
 facts, sends the query and returns a flat ``Decision``: ``status`` (result / no_result /
 question), ``decision``, ``certainty``, ``session_id``, ``fact_id``, ``results``, optional
-``evidence`` and the Studio ``evidence_url``. When the engine needs more information the
-returned ``decision.session`` already has the question pending, so you can keep answering.
+``evidence`` and the ``evidence_url`` (Evidence Tree link). When the engine needs more
+information the returned ``decision.session`` already has the question pending, so you can keep
+answering.
 
 Environment variables:
     RAINBIRD_API_KEY   API key (Rainbird Studio > knowledge map > Publish)

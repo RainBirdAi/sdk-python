@@ -359,16 +359,20 @@ def version() -> Request[str]:
     )
 
 
-# ------------------------------------------------------------------ knowledge maps (undocumented)
+# ------------------------------------------------------------------------------- knowledge maps
 
 
 def map_source(km_id: str) -> Request[KnowledgeMapSource]:
-    """``GET /analysis/file/{kmID}``: RBLang source of a map. Not in the public OpenAPI spec."""
+    """``GET /analysis/file/{kmID}``: Raelog source of a map (in the OpenAPI spec since 2026-11).
+
+    The API still names the source ``rblang``; a ``raelog`` key is accepted too, in case the
+    platform renames it.
+    """
     segment = path_segment(km_id, "km_id")
 
     def parse(response: httpx.Response) -> KnowledgeMapSource:
         data = _object(response)
-        if "rblang" not in data:
+        if "rblang" not in data and "raelog" not in data:
             errors = extract_error_messages(data)
             raise UnexpectedResponseError(
                 "; ".join(errors) if errors else "response did not include 'rblang'",
@@ -380,19 +384,19 @@ def map_source(km_id: str) -> Request[KnowledgeMapSource]:
     return Request(method="GET", path=f"analysis/file/{segment}", parse=parse)
 
 
-def create_map(name: str, rblang: str, description: str | None = None) -> Request[CreateMapResult]:
-    """``POST /maps``: create a knowledge map from RBLang. Not in the public OpenAPI spec.
+def create_map(name: str, raelog: str, description: str | None = None) -> Request[CreateMapResult]:
+    """``POST /maps``: create a knowledge map from Raelog. Not in the public OpenAPI spec.
 
-    The body is ``{"rblang": ..., "name": ..., "description": ...}``; ``description`` is sent
-    only when given.
+    The body is ``{"rblang": ..., "name": ..., "description": ...}`` (the API still calls the
+    Raelog source ``rblang``); ``description`` is sent only when given.
 
-    Rainbird answers HTTP 200 even when the RBLang fails to parse, signalling the
-    failure with an ``error`` key; the parser turns that into
+    When the Raelog fails to parse, Rainbird still creates and keeps the map and answers HTTP
+    201 with its ``kmID`` and ``id`` plus an ``error`` key; the parser turns that into
     :class:`~rainbird_ai.errors.KnowledgeMapError`. Informational keys such as
     ``message`` on a successful body are not treated as errors.
     """
     clean_name = _require(name, "name")
-    clean_rblang = _require(rblang, "rblang")
+    clean_raelog = _require(raelog, "raelog")
 
     def parse(response: httpx.Response) -> CreateMapResult:
         data = _object(response)
@@ -411,7 +415,7 @@ def create_map(name: str, rblang: str, description: str | None = None) -> Reques
                 hints[0] if hints else str(exc), body=data, status_code=response.status_code
             ) from exc
 
-    body: dict[str, Any] = {"rblang": clean_rblang, "name": clean_name}
+    body: dict[str, Any] = {"rblang": clean_raelog, "name": clean_name}
     if description is not None:
         body["description"] = description
     return Request(method="POST", path="maps", json=body, headers=_V1_HEADERS, parse=parse)
@@ -543,13 +547,13 @@ def add_readme(km_id: str, readme: str) -> Request[ReadmeAdded]:
     )
 
 
-def validate_rblang(rblang: str) -> Request[ValidationResult]:
-    """``POST /validate``: compile RBLang without storing it.
+def validate_raelog(raelog: str) -> Request[ValidationResult]:
+    """``POST /validate``: compile Raelog without storing it (the body key is still ``rblang``).
 
-    Invalid RBLang is still HTTP 200 with ``"valid": false``, so the parser only requires
+    Invalid Raelog is still HTTP 200 with ``"valid": false``, so the parser only requires
     the ``valid`` key and leaves the verdict to the caller.
     """
-    body = {"rblang": _require(rblang, "rblang")}
+    body = {"rblang": _require(raelog, "raelog")}
 
     def parse(response: httpx.Response) -> ValidationResult:
         data = _object(response)

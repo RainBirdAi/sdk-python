@@ -23,6 +23,7 @@ import httpx
 
 from . import _ops
 from ._answers import SKIP, build_answers, build_skip, normalize_answers, normalize_facts
+from ._compat import renamed_argument, warn_renamed
 from ._http import (
     ENV_KM_ID,
     UNSET,
@@ -64,6 +65,7 @@ from .models import (
     TestSuite,
     TestSuiteCreated,
     ValidationResult,
+    _evidence_link,
     studio_url_for,
 )
 
@@ -244,23 +246,41 @@ class AsyncRainbird:
         result: Evidence = await self._send(_ops.evidence(fact_id, session_id, key))
         return result
 
-    def evidence_url(self, session_id: str, fact_id: str, *, studio_url: str | None = None) -> str:
-        """Link to the Evidence Tree UI in Rainbird Studio for a fact."""
-        studio = (studio_url or self.studio_url).rstrip("/")
-        return f"{studio}/evidence?id={fact_id}&api={self.config.base_url}&sid={session_id}"
+    def evidence_url(
+        self,
+        session_id: str,
+        fact_id: str,
+        *,
+        viewer_url: str | None = None,
+        studio_url: str | None = None,
+    ) -> str:
+        """Same as :meth:`rainbird_ai.Rainbird.evidence_url` (no request is made)."""
+        return _evidence_link(
+            self.config.base_url,
+            session_id,
+            fact_id,
+            viewer_url=viewer_url,
+            studio_url=studio_url,
+        )
 
-    # -- knowledge maps (undocumented endpoints) ---------------------------------------
+    # -- knowledge maps (get_map_source is in the OpenAPI spec, create_map is not) --------
 
     async def get_map_source(self, km_id: str) -> KnowledgeMapSource:
-        """RBLang source via ``GET /analysis/file/{kmID}`` (undocumented endpoint)."""
+        """Async version of :meth:`rainbird_ai.Rainbird.get_map_source`."""
         result: KnowledgeMapSource = await self._send(_ops.map_source(km_id))
         return result
 
     async def create_map(
-        self, name: str, rblang: str, description: str | None = None
+        self,
+        name: str,
+        raelog: str | None = None,
+        description: str | None = None,
+        *,
+        rblang: str | None = None,
     ) -> CreateMapResult:
         """Async version of :meth:`rainbird_ai.Rainbird.create_map` (undocumented endpoint)."""
-        result: CreateMapResult = await self._send(_ops.create_map(name, rblang, description))
+        source = renamed_argument(raelog, rblang, new="raelog", old="rblang")
+        result: CreateMapResult = await self._send(_ops.create_map(name, source or "", description))
         return result
 
     # -- knowledge map tests, readme and validation (undocumented endpoints) -----------
@@ -312,10 +332,15 @@ class AsyncRainbird:
         result: ReadmeAdded = await self._send(_ops.add_readme(km_id, readme))
         return result
 
-    async def validate_rblang(self, rblang: str) -> ValidationResult:
-        """Async version of :meth:`rainbird_ai.Rainbird.validate_rblang` (undocumented endpoint)."""
-        result: ValidationResult = await self._send(_ops.validate_rblang(rblang))
+    async def validate_raelog(self, raelog: str) -> ValidationResult:
+        """Async version of :meth:`rainbird_ai.Rainbird.validate_raelog` (undocumented endpoint)."""
+        result: ValidationResult = await self._send(_ops.validate_raelog(raelog))
         return result
+
+    async def validate_rblang(self, rblang: str) -> ValidationResult:
+        """Deprecated alias of :meth:`validate_raelog`; emits a :class:`DeprecationWarning`."""
+        warn_renamed("AsyncRainbird.validate_rblang()", "AsyncRainbird.validate_raelog()")
+        return await self.validate_raelog(rblang)
 
 
 class AsyncSession:
@@ -541,9 +566,21 @@ class AsyncSession:
                 (child, depth + 1) for child in node.child_fact_ids if child not in seen
             )
 
-    def evidence_url(self, fact_id: str, *, studio_url: str | None = None) -> str:
-        """Link to the Evidence Tree UI in Rainbird Studio for ``fact_id``."""
-        return self.client.evidence_url(self.id, fact_id, studio_url=studio_url)
+    def evidence_url(
+        self, fact_id: str, *, viewer_url: str | None = None, studio_url: str | None = None
+    ) -> str:
+        """Evidence Tree link for ``fact_id`` in this session (no request is made).
+
+        See :meth:`rainbird_ai.Rainbird.evidence_url`; the deprecated ``studio_url`` builds the
+        retiring v1 link and emits a :class:`DeprecationWarning`.
+        """
+        return _evidence_link(
+            self.client.config.base_url,
+            self.id,
+            fact_id,
+            viewer_url=viewer_url,
+            studio_url=studio_url,
+        )
 
     @overload
     async def interactions(

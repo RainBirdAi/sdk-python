@@ -757,7 +757,7 @@ class TestExportedTypesOnTheWire:
             assert rb.base_url == "https://enterprise-api.rainbird.ai"
             assert rb.studio_url == "https://enterprise.rainbird.ai"
             assert rb.evidence_url("SID", "WA:RF:1") == (
-                "https://enterprise.rainbird.ai/evidence?id=WA:RF:1"
+                "https://evidence.raelog.ai/?id=WA:RF:1"
                 "&api=https://enterprise-api.rainbird.ai&sid=SID"
             )
         finally:
@@ -991,6 +991,7 @@ class TestSyncAsyncParity:
             ("AsyncRainbird.wait_for_test_run", "coroutine"),
             ("AsyncRainbird.run_tests", "coroutine"),
             ("AsyncRainbird.add_readme", "coroutine"),
+            ("AsyncRainbird.validate_raelog", "coroutine"),
             ("AsyncRainbird.validate_rblang", "coroutine"),
             ("AsyncRainbird.aclose", "coroutine"),
             ("AsyncRainbird.resume", "plain"),

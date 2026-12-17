@@ -111,8 +111,8 @@ def run(
 
     def factory(api_key: str | None = None, **kwargs: Any) -> Rainbird:
         # Same call the real ``_client`` makes, plus the fake transport. The test key is
-        # used unless the test passes --api-key or sets RAINBIRD_API_KEY explicitly.
-        if api_key is None and "RAINBIRD_API_KEY" not in os.environ:
+        # used unless the test passes --api-key or sets RAINBIRD_API_KEY / STUDIO_API_KEY.
+        if api_key is None and not {"RAINBIRD_API_KEY", "STUDIO_API_KEY"} & set(os.environ):
             api_key = API_KEY
         if kwargs.get("base_url") is None:
             kwargs["base_url"] = BASE_URL
@@ -417,7 +417,7 @@ class TestGlobalOptionPlacement:
         )
         assert result.code == 0, result.err
         assert result.out.splitlines()[-1] == (
-            f"https://enterprise.rainbird.ai/evidence?id={ROOT_FACT_ID}"
+            f"https://evidence.raelog.ai/?id={ROOT_FACT_ID}"
             f"&api=https://enterprise-api.rainbird.ai&sid={SID}"
         )
 
@@ -474,6 +474,13 @@ class TestVersion:
         self, run: Runner, fake: FakeRainbird, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("RAINBIRD_API_KEY", API_KEY)
+        assert run("version").code == 0
+        assert fake.last.headers["x-api-key"] == API_KEY
+
+    def test_uses_studio_api_key_from_environment(
+        self, run: Runner, fake: FakeRainbird, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("STUDIO_API_KEY", API_KEY)
         assert run("version").code == 0
         assert fake.last.headers["x-api-key"] == API_KEY
 
@@ -1587,11 +1594,11 @@ class TestEvidence:
         assert "  - Tom lives in Germany (certainty 100, impact 37.5)" in lines
         assert "  - Germany national language German (certainty 100, impact 37.5)" in lines
 
-    def test_url_flag_prints_studio_link(self, run: Runner) -> None:
+    def test_url_flag_prints_evidence_link(self, run: Runner) -> None:
         result = run("evidence", "--session", SID, "--fact-id", ROOT_FACT_ID, "--url")
         assert result.code == 0
         assert result.out.splitlines()[-1] == (
-            f"https://fake.rainbird.ai/evidence?id={ROOT_FACT_ID}&api={BASE_URL}&sid={SID}"
+            f"https://evidence.raelog.ai/?id={ROOT_FACT_ID}&api={BASE_URL}&sid={SID}"
         )
 
     def test_url_follows_base_url(self, run: Runner) -> None:
@@ -1607,7 +1614,7 @@ class TestEvidence:
         )
         assert result.code == 0
         assert result.out.splitlines()[-1] == (
-            f"https://enterprise.rainbird.ai/evidence?id={ROOT_FACT_ID}"
+            f"https://evidence.raelog.ai/?id={ROOT_FACT_ID}"
             f"&api=https://enterprise-api.rainbird.ai&sid={SID}"
         )
 
@@ -1629,7 +1636,7 @@ class TestEvidence:
         assert result.code == 0
         body, link = result.out.rstrip("\n").rsplit("\n", 1)
         assert json.loads(body) == EVIDENCE_ROOT
-        assert link.startswith("https://fake.rainbird.ai/evidence?id=")
+        assert link.startswith("https://evidence.raelog.ai/?id=")
 
     def test_evidence_key_header(self, run: Runner, fake: FakeRainbird) -> None:
         fake.require_evidence_key = "ev-secret"
@@ -1914,7 +1921,7 @@ class TestMapGet:
         result = run("map", "get", KM_ID, "--out", str(target))
         assert result.code == 0, result.err
         assert target.read_text(encoding="utf-8") == RBLANG
-        assert result.out == f"wrote {len(RBLANG)} chars of RBLang to {target}\n"
+        assert result.out == f"wrote {len(RBLANG)} chars of Raelog to {target}\n"
 
     def test_json_output(self, run: Runner) -> None:
         result = run("--json", "map", "get", KM_ID)
@@ -2012,7 +2019,7 @@ class TestMapCreate:
         path.write_text("", encoding="utf-8")
         result = run("map", "create", "--name", "Empty", "--file", str(path))
         assert result.code == 1
-        assert "rblang must not be empty" in result.err
+        assert "raelog must not be empty" in result.err
         assert fake.requests == []
 
     def test_missing_file_exits_1(self, run: Runner, fake: FakeRainbird, tmp_path: Path) -> None:
@@ -2491,7 +2498,7 @@ class TestDecide:
         assert lines[2] == "certainty  75%"
         assert lines[3] == f"session    {sid}"
         assert lines[4] == f"fact_id    {RESULT_FACT_ID}"
-        assert lines[5].startswith("evidence   https://fake.rainbird.ai/evidence?id=")
+        assert lines[5].startswith("evidence   https://evidence.raelog.ai/?id=")
         assert len(lines) == 6
         assert [r.path.rsplit("/", 1)[-1] for r in fake.requests] == [KM_ID, "inject", "query"]
         assert fake.calls("/inject")[0].json == [

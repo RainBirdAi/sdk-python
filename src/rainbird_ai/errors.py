@@ -10,7 +10,7 @@ Hierarchy::
     ├── NoPendingQuestionError          answer() with nothing to answer
     ├── InvalidAnswerError              answer does not fit the pending question
     ├── InvalidFactError                fact payload is malformed
-    ├── KnowledgeMapError               /maps accepted the request but rejected the RBLang
+    ├── KnowledgeMapError               /maps accepted the request but rejected the Raelog
     ├── NaturalLanguageError            /nl/* endpoint returned an error object
     ├── TestRunFailedError              a knowledge map test run ended with status "failed"
     ├── RainbirdTransportError
@@ -182,7 +182,9 @@ class ServerError(RainbirdAPIError):
 
 
 class KnowledgeMapError(RainbirdError):
-    """``POST /maps`` accepted the request (HTTP 200) but rejected the RBLang.
+    """``POST /maps`` created the map but its Raelog does not compile (HTTP 201 with ``error``).
+
+    The map is kept: its ``kmID`` and ``id`` are in :attr:`body`.
 
     Attributes:
         errors: Parser/validation messages returned by Rainbird.

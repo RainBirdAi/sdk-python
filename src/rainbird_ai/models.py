@@ -19,13 +19,17 @@ import copy
 import datetime as _dt
 import enum
 import math
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
+from urllib.parse import quote
 
-from .errors import NaturalLanguageError, UnexpectedResponseError
+from ._compat import V1_EVIDENCE_WARNING, renamed_argument, warn_deprecated, warn_renamed
+from .errors import NaturalLanguageError, RainbirdConfigurationError, UnexpectedResponseError
 
 __all__ = [
+    "EVIDENCE_VIEWER_URL",
     "Answer",
     "Concept",
     "Condition",
@@ -209,6 +213,46 @@ def studio_url_for(api_url: str) -> str:
     if host.startswith("api."):
         return f"{scheme}://app.{host[len('api.') :]}"
     return url
+
+
+EVIDENCE_VIEWER_URL = "https://evidence.raelog.ai"
+"""The Evidence Tree (v2) viewer that ``evidence_url()`` links to by default.
+
+It is a static page: the browser loads the evidence from the API host named in the link, so it
+works for every Rainbird host.
+"""
+
+
+def _evidence_link(
+    api_url: str,
+    session_id: str,
+    fact_id: str,
+    *,
+    viewer_url: str | None = None,
+    studio_url: str | None = None,
+) -> str:
+    """Link to the evidence for ``fact_id`` in ``session_id``, which ran on ``api_url``.
+
+    The default is the Evidence Tree v2 viewer (``{viewer}/?id=...&api=...&sid=...``, viewer
+    :data:`EVIDENCE_VIEWER_URL` unless ``viewer_url`` is given). A non-empty ``studio_url`` builds
+    the retiring v1 link in Studio instead (``{studio}/evidence?id=...``) and emits a
+    :class:`DeprecationWarning`; it is meant to be called straight from a public
+    ``evidence_url()`` method, so the warning names that method's caller. Each value is
+    URL-encoded, keeping ``:`` and ``/`` readable, so a fact ID or URL can never add or change
+    query parameters.
+    """
+    if viewer_url and studio_url:
+        raise RainbirdConfigurationError("pass viewer_url or the deprecated studio_url, not both")
+    if studio_url:
+        # 1 = warn_deprecated, 2 = here, 3 = the public evidence_url(), 4 = its caller.
+        warn_deprecated(V1_EVIDENCE_WARNING, stacklevel=4)
+    query = "&".join(
+        f"{key}={quote(str(value), safe=':/')}"
+        for key, value in (("id", fact_id), ("api", api_url), ("sid", session_id))
+    )
+    if studio_url:
+        return f"{studio_url.rstrip('/')}/evidence?{query}"
+    return f"{(viewer_url or EVIDENCE_VIEWER_URL).rstrip('/')}/?{query}"
 
 
 class QuestionForm(str, enum.Enum):
@@ -1125,28 +1169,57 @@ class ExplainResponse(_RawMixin):
         return self.explanation or ""
 
 
-# ------------------------------------------------------------------ knowledge maps (undocumented)
+# ------------------------------------------------------------------------------- knowledge maps
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class KnowledgeMapSource(_RawMixin):
-    """RBLang source and summary of a knowledge map (``GET /analysis/file/{kmID}``).
+    """Raelog source and summary of a knowledge map (``GET /analysis/file/{kmID}``).
 
-    This endpoint is not part of the public OpenAPI specification and may change.
+    ``raelog`` is the map's source (the API still calls it ``rblang``; ``raw`` keeps that key).
+    The deprecated ``rblang`` spelling still works, both as an attribute and as a constructor
+    keyword, with a :class:`DeprecationWarning`. ``concepts`` and ``relationships`` are saved
+    Studio data and may be empty for a map created through the API. The endpoint is in the
+    OpenAPI specification.
     """
 
     km_id: str
-    rblang: str
+    raelog: str
     concepts: list[Any] = field(default_factory=list)
     relationships: list[Any] = field(default_factory=list)
     raw: JSON = field(repr=False, default_factory=dict)
 
+    def __init__(
+        self,
+        km_id: str,
+        raelog: str | None = None,
+        concepts: list[Any] | None = None,
+        relationships: list[Any] | None = None,
+        raw: JSON | None = None,
+        *,
+        rblang: str | None = None,
+    ) -> None:
+        source = renamed_argument(raelog, rblang, new="raelog", old="rblang")
+        if source is None:
+            raise TypeError("KnowledgeMapSource() missing required argument: 'raelog'")
+        object.__setattr__(self, "km_id", km_id)
+        object.__setattr__(self, "raelog", source)
+        object.__setattr__(self, "concepts", [] if concepts is None else concepts)
+        object.__setattr__(self, "relationships", [] if relationships is None else relationships)
+        object.__setattr__(self, "raw", {} if raw is None else raw)
+
+    @property
+    def rblang(self) -> str:
+        """Deprecated alias of :attr:`raelog` (RBLang is now called Raelog)."""
+        warn_renamed("KnowledgeMapSource.rblang", "KnowledgeMapSource.raelog")
+        return self.raelog
+
     @classmethod
     def from_dict(cls, data: JSON, *, km_id: str = "") -> KnowledgeMapSource:
-        rblang = _get(data, "rblang", "rbl", "xml", default="")
+        source = _get(data, "raelog", "rblang", "rbl", "xml", default="")
         return cls(
             km_id=str(_get(data, "kmID", "kmid", "id", default=km_id) or km_id),
-            rblang=str(rblang or ""),
+            raelog=str(source or ""),
             concepts=list(_as_list(_get(data, "concepts"))),
             relationships=list(_as_list(_get(data, "rels", "relationships"))),
             raw=data,
@@ -1155,7 +1228,7 @@ class KnowledgeMapSource(_RawMixin):
 
 @dataclass(frozen=True)
 class CreateMapResult(_RawMixin):
-    """Result of ``POST /maps`` (create a knowledge map from RBLang).
+    """Result of ``POST /maps`` (create a knowledge map from Raelog).
 
     This endpoint is not part of the public OpenAPI specification and may change.
     ``km_id`` is the GUID to use with ``start()``; ``id`` is Rainbird's numeric id. ``name``
@@ -1505,6 +1578,10 @@ class ReadmeAdded(_RawMixin):
         return cls(km_id=str(_get(data, "kmID", default=km_id) or km_id), raw=data)
 
 
+# "Line: 1 - ...", "line 4: ...": a compiler message that already names its line.
+_LINE_PREFIX = re.compile(r"\s*line\s*:?\s*(\d+)\b", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class ValidationMessage(_RawMixin):
     """One compiler error or warning from ``POST /validate``; ``line`` is ``None`` when the
@@ -1525,16 +1602,23 @@ class ValidationMessage(_RawMixin):
         )
 
     def __str__(self) -> str:
-        return f"line {self.line}: {self.message}" if self.line is not None else self.message
+        """``"line N: message"``, or the message alone when it has no line or already starts
+        with that line number (the compiler often writes ``"Line: 1 - Expected ..."``)."""
+        if self.line is None:
+            return self.message
+        stated = _LINE_PREFIX.match(self.message)
+        if stated and int(stated.group(1)) == self.line:
+            return self.message
+        return f"line {self.line}: {self.message}"
 
 
 @dataclass(frozen=True)
 class ValidationResult(_RawMixin):
-    """Result of ``POST /validate`` (``validate_rblang()``): RBLang compiled, nothing stored.
+    """Result of ``POST /validate`` (``validate_raelog()``): Raelog compiled, nothing stored.
 
-    Invalid RBLang is a normal result (HTTP 200), so check :attr:`valid`. Compilation stops at
+    Invalid Raelog is a normal result (HTTP 200), so check :attr:`valid`. Compilation stops at
     the first error, so ``errors`` holds at most one entry, and warnings are reported only for
-    valid RBLang. This endpoint is not part of the public OpenAPI specification and may change.
+    valid Raelog. This endpoint is not part of the public OpenAPI specification and may change.
     """
 
     valid: bool
@@ -1586,7 +1670,7 @@ class Decision:
     ``raw`` its JSON, so nothing the API returned is lost. ``session`` is the
     :class:`~rainbird_ai.Session` (or ``AsyncSession``) used, with the pending question already
     tracked, so ``decision.session.answer(value)`` continues a ``QUESTION`` decision.
-    ``evidence`` is filled only when evidence was requested; ``evidence_url`` is the Studio
+    ``evidence`` is filled only when evidence was requested; ``evidence_url`` is the Evidence Tree
     link for ``fact_id`` and costs no request.
     """
 
