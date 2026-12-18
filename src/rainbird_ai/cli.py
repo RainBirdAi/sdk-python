@@ -595,8 +595,17 @@ def _map_version(text: str | None) -> str | None:
 
 def cmd_map_get(args: argparse.Namespace) -> None:
     version = _map_version(args.version)
+    # Without --json only the Raelog is printed or written, so skip the saved Studio data.
+    parts = None if args.json else "raelog"
     with _client(args) as rb:
-        source = rb.get_map_source(args.km_id, version=version)
+        source = rb.get_map_source(args.km_id, version=version, filter=parts)
+    if not source.raelog.strip() and not args.json:
+        # The API omits empty fields, so an empty map and a body that is not map data at all
+        # (say a proxy's {}) look the same: say so rather than fail a genuinely empty map.
+        print(
+            f"rainbird: warning: no Raelog came back for {args.km_id} (the map may be empty)",
+            file=sys.stderr,
+        )
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(source.raelog)
@@ -620,7 +629,9 @@ def cmd_map_create(args: argparse.Namespace) -> None:
     raelog = _read_text(args.file)
     with _client(args) as rb:
         try:
-            result = rb.create_map(args.name, raelog, args.description)
+            result = rb.create_map(
+                args.name, raelog, args.description, evidence_security=args.evidence_security
+            )
         except KnowledgeMapError as exc:
             if exc.km_id:
                 print(
@@ -1024,6 +1035,13 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 - one statement 
     mp = map_command("create", "create a knowledge map from a Raelog file")
     mp.add_argument("--name", required=True)
     mp.add_argument("--description", help="optional description stored with the map")
+    mp.add_argument(
+        "--evidence-security",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="secure the map's evidence with an evidence key (on unless you pass "
+        "--no-evidence-security; Studio can change it later)",
+    )
     mp.add_argument("--file", required=True, help="Raelog (.raelog) file, or '-' for stdin")
     mp.set_defaults(func=cmd_map_create)
     mp = map_command("validate", "check Raelog without saving it (exit 4 if invalid)")

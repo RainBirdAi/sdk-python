@@ -189,7 +189,9 @@ class ConflictError(RainbirdAPIError):
 
 
 class RequestTooLargeError(RainbirdAPIError):
-    """413: the request body is over the endpoint's size limit (1 MB, 10 MB for ``/validate``)."""
+    """413: too large. Usually the request body is over the endpoint's limit (1 MB, 10 MB for
+    ``/validate``); for ``evidence(..., full=True)`` it is the evidence tree in the response
+    that is over 8 MiB (``evidence_tree()`` then walks it node by node instead)."""
 
 
 class RateLimitError(RainbirdAPIError):

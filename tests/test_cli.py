@@ -1551,12 +1551,13 @@ class TestEvidence:
         assert result.code == 0
         assert result.out == f"Tom lives in Germany (100%)  [injection]  {leaf}\n"
 
-    def test_tree_fetches_every_node(self, run: Runner, fake: FakeRainbird) -> None:
+    def test_tree_comes_from_one_full_request(self, run: Runner, fake: FakeRainbird) -> None:
         result = run("evidence", "--session", SID, "--fact-id", ROOT_FACT_ID, "--tree")
 
         assert result.code == 0, result.err
-        fetched = [r.path.split("/")[3] for r in fake.calls("/analysis/evidence/")]
-        assert fetched == [ROOT_FACT_ID, *LEAF_FACT_IDS]
+        calls = fake.calls("/analysis/evidence/")
+        assert [r.path.split("/")[3] for r in calls] == [ROOT_FACT_ID]
+        assert calls[0].params == {"full": "true"}
         lines = result.out.splitlines()
         fact_lines = [line for line in lines if not line.lstrip().startswith("- ")]
         assert [line.strip() for line in fact_lines] == [
@@ -2035,6 +2036,19 @@ class TestMapCreate:
             "description": "Who speaks what",
         }
 
+    @pytest.mark.parametrize(
+        ("flag", "value"), [("--no-evidence-security", False), ("--evidence-security", True)]
+    )
+    def test_evidence_security_flag(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path, flag: str, value: bool
+    ) -> None:
+        path = tmp_path / "map.raelog"
+        path.write_text(RBLANG, encoding="utf-8")
+        result = run("map", "create", "--name", "My map", flag, "--file", str(path))
+        assert result.code == 0, result.err
+        assert result.out == NEW_KM_ID + "\n"
+        assert fake.last.json == {"rblang": RBLANG, "name": "My map", "evidenceSecurity": value}
+
     def test_json_output(self, run: Runner, fake: FakeRainbird, tmp_path: Path) -> None:
         path = tmp_path / "map.rbl"
         path.write_text(RBLANG, encoding="utf-8")
@@ -2179,13 +2193,33 @@ class TestMapLifecycle:
         result = run("map", "get", KM_ID, "--version", given)
         assert result.code == 0, result.err
         assert result.out == RBLANG + "\n"
-        assert fake.last.params == {"version": sent}
+        assert fake.last.params == {"version": sent, "filter": "rblang"}  # text mode: Raelog only
 
     def test_map_get_numbered_version(self, run: Runner, fake: FakeRainbird) -> None:
         assert run("map", "save-version", KM_ID).code == 0
         result = run("map", "get", KM_ID, "--version", "1")
         assert result.code == 0, result.err
-        assert fake.last.params == {"version": "1"}
+        assert fake.last.params == {"version": "1", "filter": "rblang"}
+
+    def test_map_get_json_fetches_every_part(self, run: Runner, fake: FakeRainbird) -> None:
+        result = run("--json", "map", "get", KM_ID)
+        assert result.code == 0, result.err
+        assert fake.last.query == ""
+        assert set(result.json) == {"concepts", "rels", "rblang"}
+        result = run("map", "get", KM_ID)
+        assert fake.last.query == "filter=rblang"
+        assert result.out == RBLANG + "\n"
+
+    def test_map_get_warns_when_no_raelog_comes_back(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path
+    ) -> None:
+        fake.map_source_body = {}  # the API omits empty fields: an empty map looks like this
+        out = tmp_path / "map.raelog"
+        result = run("map", "get", KM_ID, "--out", str(out))
+        assert result.code == 0  # an empty map is not an error
+        assert "warning: no Raelog came back" in result.err
+        assert out.read_text(encoding="utf-8") == ""
+        assert "warning" not in run("map", "get", KM_ID, "--json").err  # --json shows it as is
 
     @pytest.mark.parametrize("bad", ["\u00b2", "-1", "1.5"])
     def test_map_get_odd_versions_are_usage_errors_not_tracebacks(
@@ -2759,7 +2793,7 @@ class TestDecide:
         assert "evidence tree:" in result.out
         assert f"Tom speaks German (75%)  [rule]  {ROOT_FACT_ID}" in result.out
         assert "  Tom lives in Germany (100%)  [injection]" in result.out
-        assert len(fake.calls("/analysis/evidence/")) == 3
+        assert len(fake.calls("/analysis/evidence/")) == 1  # one ?full=true request
 
     def test_evidence_root_json_and_max_depth(self, run: Runner, fake: FakeRainbird) -> None:
         fake.queue_result(RESULT_ITEM)

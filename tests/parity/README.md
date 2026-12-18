@@ -471,7 +471,10 @@ Deduplicated across all units. "Go" / "JS" names the sibling(s) that differ from
 - **Evidence tree** (JS): JS `fullEvidence` recurses concurrently, keys nodes by the body's
   `factID` in a module-level `Map` that is never cleared (so a later test sees earlier nodes),
   and orders by promise resolution. Python walks breadth-first keyed by the requested id, one
-  fresh walk per call (no cache), root first then `child_fact_ids` in condition order.
+  fresh walk per call (no cache), root first then `child_fact_ids` in condition order. Since
+  0.7.0 `evidence_tree()` first asks for the whole tree with `?full=true` (engine 4.123.0+) and
+  only fetches the facts that response does not expand, so the JS-ported cases pass
+  `full=False` to pin the node-by-node walk that matches `fullEvidence`.
 - **`/version` body** (Go): Go returns any 2xx body; Python validates it looks like a version.
 
 ### String formats

@@ -1356,8 +1356,13 @@ class TestEvidence:
         assert [n.fact_id for n in nodes] == [ROOT_FACT, IF_FACT, AF_FACT]
         assert nodes[0].is_inferred
         assert [n.source for n in nodes[1:]] == [FactSource.INJECTION, FactSource.ANSWER]
+        # the whole tree comes from one ?full=true request
+        assert evidence_calls(fake) == [f"/analysis/evidence/{ROOT_FACT}/{session.id}"]
+        assert fake.last.params == {"full": "true"}
+        walked = await session.evidence_tree(ROOT_FACT, full=False)
+        assert walked == nodes
         # IF_FACT is referenced twice by the root (condition + expression) but fetched once
-        assert evidence_calls(fake) == [
+        assert evidence_calls(fake)[1:] == [
             f"/analysis/evidence/{fid}/{session.id}" for fid in (ROOT_FACT, IF_FACT, AF_FACT)
         ]
 
@@ -1396,7 +1401,8 @@ class TestEvidence:
         del fake.evidence[AF_FACT]
         with pytest.raises(NotFoundError):
             await session.evidence_tree(ROOT_FACT)
-        assert len(evidence_calls(fake)) == 3
+        # the full response marks AF_FACT evidenceError; fetching it alone then 404s
+        assert len(evidence_calls(fake)) == 2
 
     async def test_iter_evidence_tree_is_async_generator(self, session: AsyncSession) -> None:
         assert inspect.isasyncgenfunction(AsyncSession.iter_evidence_tree)
@@ -2018,6 +2024,17 @@ class TestKnowledgeMaps:
             "description": "Who speaks what",
         }
         assert result.description == "Who speaks what"
+
+    async def test_create_map_evidence_security(
+        self, rb: AsyncRainbird, fake: FakeRainbird
+    ) -> None:
+        await rb.create_map("New map", RBLANG, evidence_security=False)
+        assert fake.last.json == {"rblang": RBLANG, "name": "New map", "evidenceSecurity": False}
+        await rb.create_map("New map", RBLANG)
+        assert "evidenceSecurity" not in fake.last.json
+        with pytest.raises(RainbirdConfigurationError, match="evidence_security"):
+            await rb.create_map("New map", RBLANG, evidence_security="false")  # type: ignore[arg-type]
+        assert len(fake.calls("maps")) == 2
 
     async def test_create_map_parse_failure_raises_knowledge_map_error(
         self, rb: AsyncRainbird, fake: FakeRainbird
@@ -2713,7 +2730,7 @@ class TestDecideAsync:
         fake.queue_result(RESULT_TOM_SPEAKS_GERMAN["result"][0])
         decision = await rb.decide("speaks", km_id=KM_ID, subject="Tom", evidence="tree")
         assert [n.fact_id for n in decision.evidence] == [ROOT_FACT, IF_FACT, AF_FACT]
-        assert len(evidence_calls(fake)) == 3
+        assert len(evidence_calls(fake)) == 1  # one ?full=true request
 
     async def test_evidence_root_with_key(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
         fake.require_evidence_key = "secret"

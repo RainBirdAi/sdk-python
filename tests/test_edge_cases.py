@@ -150,10 +150,14 @@ class TestMalformedSuccessBodies:
         with pytest.raises(UnexpectedResponseError, match="expected a JSON object"):
             client.start(KM_ID)
 
-    def test_map_source_without_rblang(self, client: Rainbird, fake: FakeRainbird) -> None:
+    def test_map_source_without_rblang_is_an_empty_source(
+        self, client: Rainbird, fake: FakeRainbird
+    ) -> None:
+        # The spec omits rblang when it is empty or not selected by filter=.
         fake.fail_next(200, {"concepts": [], "rels": []})
-        with pytest.raises(UnexpectedResponseError, match="rblang"):
-            client.get_map_source(KM_ID)
+        assert client.get_map_source(KM_ID).raelog == ""
+        fake.fail_next(200, {})
+        assert client.get_map_source(KM_ID).raelog == ""
 
     def test_map_source_with_error_body(self, client: Rainbird, fake: FakeRainbird) -> None:
         fake.fail_next(200, {"error": "Knowledge map is private"})
