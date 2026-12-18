@@ -41,7 +41,7 @@ from typing import Any, NoReturn, TextIO
 
 from ._answers import SKIP, normalize_facts
 from ._http import UNSET, Unset, env_api_key
-from ._ops import MAX_VERSION_MESSAGE, map_version_param, suite_payload
+from ._ops import MAX_VERSION_MESSAGE, encode_inject_facts, map_version_param, suite_payload
 from ._version import __version__
 from .client import Rainbird, Session, engine_version
 from .errors import (
@@ -332,7 +332,7 @@ def _load_facts(args: argparse.Namespace) -> list[Any]:
         facts.extend(loaded)
     if facts:
         try:
-            normalize_facts(facts)
+            encode_inject_facts(normalize_facts(facts))
         except (InvalidFactError, InvalidAnswerError) as exc:
             _die(f"invalid fact: {exc}", EXIT_USAGE)
     return facts

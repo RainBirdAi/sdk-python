@@ -26,8 +26,14 @@ from typing import Any, Literal, overload
 import httpx
 
 from . import _ops
-from ._answers import SKIP, build_answers, build_skip, normalize_answers, normalize_facts
-from ._compat import renamed_argument, warn_renamed
+from ._answers import (
+    SKIP,
+    build_answers,
+    build_skip,
+    normalize_answers,
+    normalize_facts,
+)
+from ._compat import renamed_argument, warn_deprecated, warn_renamed
 from ._http import (
     ENV_KM_ID,
     UNSET,
@@ -78,7 +84,20 @@ Answerer = Callable[[Question], Any]
 """Callback used by :meth:`Session.run`: receives a :class:`Question`, returns the answer value,
 a list of values (plural questions), an :class:`Answer`/list of answers, or :data:`SKIP`."""
 
-MAX_INJECT_BATCH = 250
+_FORMER_INJECT_BATCH = 250
+
+
+def __getattr__(name: str) -> int:
+    """``MAX_INJECT_BATCH``, the 250-fact ``batch_size`` default before batches were sized in
+    bytes, still imports but warns (PEP 562 module ``__getattr__``)."""
+    if name == "MAX_INJECT_BATCH":
+        warn_deprecated(
+            "rainbird_ai.client.MAX_INJECT_BATCH is deprecated: inject() now sizes batches by "
+            "bytes (rainbird_ai.MAX_INJECT_BYTES); pass batch_size=250 to keep 250-fact batches",
+            stacklevel=3,
+        )
+        return _FORMER_INJECT_BATCH
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class Rainbird:
@@ -244,6 +263,8 @@ class Rainbird:
         # Validate the query and the facts before starting a session that would be left unused.
         query = _ops.query_body(relationship, subject=subject, object=object)
         payload = normalize_facts(facts) if facts else None
+        if payload:
+            _ops.encode_inject_facts(payload)
         session = self.start(km_id, use_draft=use_draft, version=version, context_id=context_id)
         if payload:
             session.inject(payload)
@@ -598,23 +619,28 @@ class Session:
         self,
         facts: Any,
         *,
-        batch_size: int = MAX_INJECT_BATCH,
+        batch_size: int | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> InjectResponse:
         """Inject facts. Accepts a :class:`Fact`, a dict, a ``(s, r, o[, certainty])`` tuple,
-        or a list of any of those. Large lists are sent in batches of ``batch_size``
-        (Rainbird recommends at most 250 per request). Returns the last batch's response.
-        A fact may carry ``metadata`` (``{"source": "system" | "user"}``), forwarded as-is.
-        ``headers`` are extra HTTP headers for these requests only.
+        or a list of any of those, and returns the last request's response.
+
+        Large lists are split into requests whose JSON body stays within 100 KB
+        (:data:`~rainbird_ai.MAX_INJECT_BYTES`), the limit Rainbird documents for one inject
+        (about 1,000 short facts); ``batch_size`` also caps the number of facts per request. The
+        requests go one at a time and in order, because parallel injects into one session
+        overwrite each other: do not call ``inject()`` on the same session from several threads
+        at once (a ``Session`` is not thread-safe). Every fact is checked before the first
+        request, so a malformed fact, or one too big for a request on its own, raises
+        :class:`InvalidFactError` and nothing is sent; if a later request fails on the server,
+        the earlier ones have already been applied. A fact may carry ``metadata``
+        (``{"source": "system" | "user"}``, plain JSON), forwarded as-is. ``headers`` are extra
+        HTTP headers for these requests only.
         """
-        payload = normalize_facts(facts)
-        if batch_size < 1:
-            raise RainbirdConfigurationError("batch_size must be at least 1")
+        requests = _ops.inject_batches(self.id, normalize_facts(facts), batch_size=batch_size)
         response: InjectResponse | None = None
-        for start in range(0, len(payload), batch_size):
-            response = self._send(
-                _ops.inject(self.id, payload[start : start + batch_size]), headers
-            )
+        for request in requests:
+            response = self._send(request, headers)
         assert response is not None  # payload is never empty (normalize_facts guarantees it)
         return response
 

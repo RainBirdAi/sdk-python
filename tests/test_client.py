@@ -20,6 +20,7 @@ import pytest
 import rainbird_ai
 import rainbird_ai._http as http_mod
 from rainbird_ai import (
+    MAX_INJECT_BYTES,
     NO_RETRY,
     SKIP,
     UNSET,
@@ -543,18 +544,44 @@ class TestInject:
         session.inject(("Tom", "born on", dt.date(2000, 1, 2)))
         assert fake.last.json == [triple("Tom", "born on", "2000-01-02")]
 
-    def test_batches_of_250(self, session: Session, fake: FakeRainbird) -> None:
-        facts = [("s", "rel", i) for i in range(600)]
+    def test_lists_under_100_kb_are_one_request(self, session: Session, fake: FakeRainbird) -> None:
+        session.inject([("s", "rel", i) for i in range(600)])  # about 35 KB
+        assert [len(c.json) for c in fake.calls("/inject")] == [600]
+
+    def test_large_lists_are_split_by_body_size_in_order(
+        self, session: Session, fake: FakeRainbird
+    ) -> None:
+        facts = [(f"subject {i}", "relationship", "x" * 100) for i in range(3000)]
         session.inject(facts)
         calls = fake.calls("/inject")
-        assert [len(c.json) for c in calls] == [250, 250, 100]
-        assert calls[0].json[0] == triple("s", "rel", 0)
-        assert calls[2].json[-1] == triple("s", "rel", 599)
-        assert len(fake.sessions[session.id]["facts"]) == 600
+        assert len(calls) > 3
+        for call in calls:
+            body = json.dumps(call.json, ensure_ascii=False, separators=(",", ":"))
+            assert len(body.encode()) <= MAX_INJECT_BYTES
+        sent = [f["subject"] for c in calls for f in c.json]
+        assert sent == [f"subject {i}" for i in range(3000)]
+        assert len(fake.sessions[session.id]["facts"]) == 3000
 
-    def test_exactly_250_is_one_request(self, session: Session, fake: FakeRainbird) -> None:
-        session.inject([("s", "rel", i) for i in range(250)])
-        assert [len(c.json) for c in fake.calls("/inject")] == [250]
+    def test_batch_size_caps_the_count_too(self, session: Session, fake: FakeRainbird) -> None:
+        session.inject([("s", "rel", i) for i in range(600)], batch_size=250)
+        assert [len(c.json) for c in fake.calls("/inject")] == [250, 250, 100]
+
+    def test_a_fact_over_the_limit_is_refused_before_anything_is_sent(
+        self, session: Session, fake: FakeRainbird
+    ) -> None:
+        facts = [("a", "rel", "o"), ("big", "rel", "x" * MAX_INJECT_BYTES), ("b", "rel", 1)]
+        with pytest.raises(InvalidFactError, match="fact 1 is .* nothing was sent"):
+            session.inject(facts)
+        assert fake.calls("/inject") == []
+
+    def test_a_failed_batch_stops_the_rest(self, session: Session, fake: FakeRainbird) -> None:
+        facts = [(f"s{i}", "rel", "x" * 1000) for i in range(300)]  # about 3 batches
+        sent_before = len(fake.calls("/inject"))
+        session.inject(facts[:1])  # warm-up: one request
+        fake.fail_next(400, {"err": ["bad fact"]})
+        with pytest.raises(BadRequestError):
+            session.inject(facts)
+        assert len(fake.calls("/inject")) == sent_before + 2  # warm-up + the failed first batch
 
     def test_custom_batch_size(self, session: Session, fake: FakeRainbird) -> None:
         session.inject([("s", "rel", i) for i in range(7)], batch_size=3)

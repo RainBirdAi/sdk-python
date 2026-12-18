@@ -22,20 +22,27 @@ from typing import Any, Literal, overload
 import httpx
 
 from . import _ops
-from ._answers import SKIP, build_answers, build_skip, normalize_answers, normalize_facts
+from ._answers import (
+    SKIP,
+    build_answers,
+    build_skip,
+    normalize_answers,
+    normalize_facts,
+)
 from ._compat import renamed_argument, warn_renamed
 from ._http import (
     ENV_KM_ID,
     UNSET,
+    AsyncLock,
     AsyncTransport,
     ClientConfig,
     Request,
     RetryPolicy,
     Unset,
+    async_lock,
     async_sleep,
 )
 from .client import (
-    MAX_INJECT_BATCH,
     _check_evidence_mode,
     _check_polling,
     _final_run,
@@ -193,6 +200,8 @@ class AsyncRainbird:
         # Validate the query and the facts before starting a session that would be left unused.
         query = _ops.query_body(relationship, subject=subject, object=object)
         payload = normalize_facts(facts) if facts else None
+        if payload:
+            _ops.encode_inject_facts(payload)
         session = await self.start(
             km_id, use_draft=use_draft, version=version, context_id=context_id
         )
@@ -383,6 +392,7 @@ class AsyncSession:
         self.context_id = context_id
         self.start_response = start_response
         self.last_response: QueryResponse | None = None
+        self._inject_lock: AsyncLock | None = None
 
     def __repr__(self) -> str:
         return f"AsyncSession(id={self.id!r}, km_id={self.km_id!r})"
@@ -421,18 +431,22 @@ class AsyncSession:
         self,
         facts: Any,
         *,
-        batch_size: int = MAX_INJECT_BATCH,
+        batch_size: int | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> InjectResponse:
-        """Async version of :meth:`rainbird_ai.Session.inject`."""
-        payload = normalize_facts(facts)
-        if batch_size < 1:
-            raise RainbirdConfigurationError("batch_size must be at least 1")
+        """Async version of :meth:`rainbird_ai.Session.inject`: the same 100 KB batches, sent one
+        at a time and in order. Concurrent ``inject()`` calls on the same ``AsyncSession`` (for
+        example under ``asyncio.gather``) wait for each other instead of interleaving, because
+        parallel injects into one session overwrite each other. The lock covers ``inject()``
+        only: a ``query()``/``answer()`` run alongside it can still land between two batches,
+        so await the inject before querying."""
+        requests = _ops.inject_batches(self.id, normalize_facts(facts), batch_size=batch_size)
+        if self._inject_lock is None:  # created on first use, inside the event loop
+            self._inject_lock = async_lock()
         response: InjectResponse | None = None
-        for start in range(0, len(payload), batch_size):
-            response = await self._send(
-                _ops.inject(self.id, payload[start : start + batch_size]), headers
-            )
+        async with self._inject_lock:
+            for request in requests:
+                response = await self._send(request, headers)
         assert response is not None
         return response
 
