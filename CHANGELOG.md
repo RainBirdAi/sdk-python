@@ -108,6 +108,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `create_map()` docs: when the Raelog does not compile, Rainbird answers HTTP 201 and keeps the
   map (its ids are in `KnowledgeMapError.body`); a description containing `,` or `;` is rejected
   with `DESCRIPTION_ERROR`.
+- The source distribution no longer contains a stray `examples/README.md` describing example
+  scripts that are not included.
 
 ## [0.6.0] - 2026-10-27
 
