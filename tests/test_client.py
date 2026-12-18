@@ -2121,7 +2121,7 @@ class TestKnowledgeMaps:
         fake.map_create_body = {"kmID": "abc", "id": 1}
         assert client.create_map("n", RBLANG).description is None
 
-    def test_create_map_http_200_error_body_raises(
+    def test_create_map_http_201_error_body_raises_and_names_the_kept_map(
         self, client: Rainbird, fake: FakeRainbird
     ) -> None:
         bad_rblang = '<?xml version="1.0"?><foo/>'
@@ -2129,9 +2129,18 @@ class TestKnowledgeMaps:
             client.create_map("Broken", bad_rblang)
         assert info.value.message == "RBLang parse error: missing rbl:kb root"
         assert info.value.errors == ["RBLang parse error: missing rbl:kb root"]
-        assert info.value.body == {"error": "RBLang parse error: missing rbl:kb root"}
+        assert info.value.body["error"] == "RBLang parse error: missing rbl:kb root"
+        assert info.value.km_id == "99999999-8888-7777-6666-555555555555"
+        assert info.value.map_id == 4242
         assert not isinstance(info.value, RainbirdAPIError)
         assert fake.last.path == "/maps"
+
+    def test_create_map_error_body_without_ids(self, client: Rainbird, fake: FakeRainbird) -> None:
+        fake.map_create_body = {}  # an older engine named no map: {"error": ...} only
+        with pytest.raises(KnowledgeMapError) as info:
+            client.create_map("Broken", "<foo/>")
+        assert info.value.body == {"error": "RBLang parse error: missing rbl:kb root"}
+        assert info.value.km_id is None and info.value.map_id is None
 
     def test_create_map_not_found(self, client: Rainbird, fake: FakeRainbird) -> None:
         fake.fail_next(404, {"err": ["Not found"]})

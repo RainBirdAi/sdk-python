@@ -55,6 +55,7 @@ from .models import (
     InteractResponse,
     KnowledgeMapSource,
     KnowledgeMapVersion,
+    MapVersion,
     QueryResponse,
     Question,
     QuestionResponse,
@@ -329,14 +330,17 @@ class Rainbird:
 
     # -- knowledge maps (get_map_source is in the OpenAPI spec, create_map is not) --------
 
-    def get_map_source(self, km_id: str) -> KnowledgeMapSource:
+    def get_map_source(self, km_id: str, *, version: int | str | None = None) -> KnowledgeMapSource:
         """Raelog source of a knowledge map via ``GET /analysis/file/{kmID}``.
 
         The endpoint is in the OpenAPI specification (added in November 2026). By default it
-        returns the draft. ``concepts`` and ``relationships`` are the map's saved Studio data,
-        not derived from the Raelog, so a map created through :meth:`create_map` may have none.
+        returns the draft. ``version`` selects another one: ``"auto"`` (the live version, or the
+        draft when none is live), ``"draft"`` (same as ``0``) or a version number, which raises
+        :class:`~rainbird_ai.NotFoundError` when the map has no such version. ``concepts`` and
+        ``relationships`` are the map's saved Studio data, not derived from the Raelog, so a map
+        created through :meth:`create_map` may have none.
         """
-        result: KnowledgeMapSource = self._send(_ops.map_source(km_id))
+        result: KnowledgeMapSource = self._send(_ops.map_source(km_id, version))
         return result
 
     def create_map(
@@ -488,6 +492,48 @@ class Rainbird:
         """
         warn_renamed("Rainbird.validate_rblang()", "Rainbird.validate_raelog()")
         return self.validate_raelog(rblang)
+
+    # -- map drafts, versions and the live version (undocumented endpoints) -------------
+
+    def update_draft(self, km_id: str, raelog: str) -> ValidationResult:
+        """Replace a knowledge map's draft with new Raelog via ``PUT /maps/{kmID}/draft``.
+
+        The draft is saved only if the Raelog compiles. Returns the compiler report
+        (``valid`` is ``True``; check ``warnings``). Raelog that does not compile raises
+        :class:`~rainbird_ai.MapCompileError` (``exc.result.errors``) and leaves the draft
+        unchanged. A saved version's own ID instead of the map's ID is a
+        :class:`~rainbird_ai.NotFoundError`. Compiling can take minutes on a very large map, so
+        the SDK's own client waits up to 320 seconds for this call unless you set ``timeout``.
+        This endpoint is not in the public OpenAPI specification and may change.
+        """
+        result: ValidationResult = self._send(_ops.update_draft(km_id, raelog))
+        return result
+
+    def create_version(self, km_id: str, message: str | None = None) -> MapVersion:
+        """Save a knowledge map's draft as its next numbered version via
+        ``POST /maps/{kmID}/versions``.
+
+        ``message`` is the version's description (at most 2,000 characters). Returns the new
+        :class:`~rainbird_ai.MapVersion` (``.version``, ``.km_version_id``); the draft's tests
+        are copied onto it, and it is not live until :meth:`set_live`. A draft that does not
+        compile raises :class:`~rainbird_ai.MapCompileError` and saves nothing. Like every
+        ``POST`` it is retried on 429/503 only. This endpoint is not in the public OpenAPI
+        specification and may change.
+        """
+        result: MapVersion = self._send(_ops.create_version(km_id, message))
+        return result
+
+    def set_live(self, km_id: str, version: int) -> MapVersion:
+        """Make a saved version the live one via ``PUT /maps/{kmID}/live``.
+
+        ``version`` is a saved version's number (1 or more; the draft cannot go live). After
+        this, :meth:`start` without ``version``/``use_draft`` runs on it. Setting the version
+        that is already live succeeds again. An unknown number raises
+        :class:`~rainbird_ai.NotFoundError` (``Can't find Version``). This endpoint is not in
+        the public OpenAPI specification and may change.
+        """
+        result: MapVersion = self._send(_ops.set_live(km_id, version))
+        return result
 
 
 class Session:

@@ -48,6 +48,7 @@ __all__ = [
     "InteractionEvent",
     "KnowledgeMapSource",
     "KnowledgeMapVersion",
+    "MapVersion",
     "NLError",
     "NLMetadata",
     "QueryResponse",
@@ -1632,6 +1633,35 @@ class ValidationResult(_RawMixin):
             valid=_as_bool(_get(data, "valid")),
             errors=[ValidationMessage.from_dict(e) for e in _as_list(_get(data, "errors"))],
             warnings=[ValidationMessage.from_dict(w) for w in _as_list(_get(data, "warnings"))],
+            raw=data,
+        )
+
+
+@dataclass(frozen=True)
+class MapVersion(_RawMixin):
+    """A saved version of a knowledge map: ``create_version()`` and ``set_live()``.
+
+    ``version`` is the version number (1, 2, ...; the draft has none) and ``km_version_id`` the
+    version's own ID, which the API calls ``uuid``. Pass ``version`` to ``start(km_id,
+    version=N)`` or ``get_map_source(km_id, version=N)``. These endpoints are not part of the
+    public OpenAPI specification and may change.
+    """
+
+    km_id: str
+    version: int
+    km_version_id: str | None = None
+    raw: JSON = field(repr=False, default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: JSON, *, km_id: str = "") -> MapVersion:
+        number = data.get("version")
+        if isinstance(number, bool) or not isinstance(number, int):
+            raise UnexpectedResponseError("response did not include a version number", body=data)
+        version_id = _get(data, "uuid", "kmVersionID", "versionID")
+        return cls(
+            km_id=km_id,
+            version=number,
+            km_version_id=str(version_id) if version_id else None,
             raw=data,
         )
 

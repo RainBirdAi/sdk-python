@@ -2016,8 +2016,15 @@ class TestKnowledgeMaps:
             await rb.create_map("Broken", "<kb>not rblang</kb>")
         assert info.value.message == "RBLang parse error: missing rbl:kb root"
         assert info.value.errors == ["RBLang parse error: missing rbl:kb root"]
-        assert info.value.body == {"error": "RBLang parse error: missing rbl:kb root"}
-        assert not isinstance(info.value, RainbirdAPIError)  # the HTTP status was 200
+        assert info.value.body == {
+            "kmID": "99999999-8888-7777-6666-555555555555",
+            "id": 4242,
+            "error": "RBLang parse error: missing rbl:kb root",
+        }
+        # The map is kept (HTTP 201), so the error names it.
+        assert info.value.km_id == "99999999-8888-7777-6666-555555555555"
+        assert info.value.map_id == 4242
+        assert not isinstance(info.value, RainbirdAPIError)  # the HTTP status was 2xx
         assert isinstance(info.value, RainbirdError)
         assert len(fake.calls("maps")) == 1
 

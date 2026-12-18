@@ -50,6 +50,7 @@ from rainbird_ai.errors import (
     AuthenticationError,
     BadRequestError,
     ConflictError,
+    MapCompileError,
     NotFoundError,
     PermissionDeniedError,
     RainbirdAPIError,
@@ -545,6 +546,32 @@ class TestErrorForResponse:
         assert type(err) is cls
         assert err.status_code == status
         assert isinstance(err, RainbirdError)
+
+    def test_compile_report_400_is_a_map_compile_error(self) -> None:
+        body = {
+            "valid": False,
+            "errors": [{"message": "root element must be rbl:kb", "line": 1}],
+            "warnings": [],
+        }
+        err = error_for_response(_response(400, json=body))
+        assert type(err) is MapCompileError
+        assert isinstance(err, BadRequestError)
+        assert err.message == "Raelog does not compile: root element must be rbl:kb"
+        assert err.result.valid is False
+        assert (err.result.errors[0].message, err.result.errors[0].line) == (
+            "root element must be rbl:kb",
+            1,
+        )
+
+    @pytest.mark.parametrize(
+        "body", [{"valid": True}, {"error": "rblang is required"}, {"valid": "false"}, ["x"]]
+    )
+    def test_other_400_bodies_stay_bad_request(self, body: Any) -> None:
+        assert type(error_for_response(_response(400, json=body))) is BadRequestError
+
+    def test_compile_report_on_another_status_is_not_a_compile_error(self) -> None:
+        err = error_for_response(_response(422, json={"valid": False, "errors": []}))
+        assert not isinstance(err, MapCompileError)
 
     def test_single_err_message(self) -> None:
         err = error_for_response(_response(400, json={"err": ["Please provide a relationship"]}))
@@ -1329,6 +1356,38 @@ class TestSyncTransportPrepare:
         http = httpx.Client(transport=httpx.MockTransport(handler), timeout=99.0)
         SyncTransport(_config(), http).send(GET_THINGS)
         assert handler.requests[0].extensions["timeout"] == httpx.Timeout(99.0).as_dict()
+
+    def test_request_timeout_applies_to_the_sdks_own_client(self) -> None:
+        handler = ScriptedHandler()
+        transport = SyncTransport(_config())
+        transport.http.close()
+        transport._client = httpx.Client(transport=httpx.MockTransport(handler), timeout=30.0)
+        transport.send(Request("GET", "things", parse=json_body, timeout=320.0))
+        transport.send(GET_THINGS)  # no request timeout: the client's 30 s
+        timeouts = [r.extensions["timeout"] for r in handler.requests]
+        # only the read wait grows; connect/write/pool keep the 30 s default
+        assert timeouts == [
+            httpx.Timeout(30.0, read=320.0).as_dict(),
+            httpx.Timeout(30.0).as_dict(),
+        ]
+
+    def test_explicit_client_timeout_wins_over_request_timeout(self) -> None:
+        handler = ScriptedHandler()
+        http = httpx.Client(transport=httpx.MockTransport(handler), timeout=99.0)
+        config = _config(timeout=5.0, timeout_explicit=True)
+        SyncTransport(config, http).send(Request("GET", "things", parse=json_body, timeout=320.0))
+        assert handler.requests[0].extensions["timeout"] == httpx.Timeout(5.0).as_dict()
+
+    def test_request_timeout_leaves_user_client_timeout_alone(self) -> None:
+        handler = ScriptedHandler()
+        http = httpx.Client(transport=httpx.MockTransport(handler), timeout=99.0)
+        SyncTransport(_config(), http).send(Request("GET", "t", parse=json_body, timeout=320.0))
+        assert handler.requests[0].extensions["timeout"] == httpx.Timeout(99.0).as_dict()
+
+    def test_with_headers_keeps_the_request_timeout(self) -> None:
+        request = Request("GET", "t", parse=json_body, headers={"A": "1"}, timeout=320.0)
+        copy = request.with_headers({"b": "2"})
+        assert copy.timeout == 320.0 and dict(copy.headers) == {"A": "1", "b": "2"}
 
     def test_default_headers_replace_api_key_case_insensitively(self) -> None:
         handler = ScriptedHandler()

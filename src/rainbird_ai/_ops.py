@@ -9,7 +9,7 @@ parsing live here exactly once.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 import httpx
@@ -18,6 +18,7 @@ from ._answers import coerce_value
 from ._http import (
     NL_VERSION,
     Request,
+    _request_of,
     clean_key,
     extract_error_messages,
     json_body,
@@ -27,6 +28,7 @@ from ._http import (
 from .errors import (
     InvalidFactError,
     KnowledgeMapError,
+    MapCompileError,
     NaturalLanguageError,
     RainbirdConfigurationError,
     UnexpectedResponseError,
@@ -40,6 +42,7 @@ from .models import (
     InteractResponse,
     KnowledgeMapSource,
     KnowledgeMapVersion,
+    MapVersion,
     QueryResponse,
     ReadmeAdded,
     SessionFacts,
@@ -54,6 +57,9 @@ from .models import (
 
 # /nl/*, /maps and the map-management endpoints (/maps/{kmID}/..., /runs, /validate).
 _V1_HEADERS = {"Version": NL_VERSION}
+# Default HTTP timeout for calls that compile a map. The server allows 5 minutes for very large
+# maps, so wait a little longer and let its own reply (or timeout error) arrive first.
+COMPILE_TIMEOUT = 320.0
 
 
 def _decision(response: httpx.Response) -> QueryResponse:
@@ -362,13 +368,42 @@ def version() -> Request[str]:
 # ------------------------------------------------------------------------------- knowledge maps
 
 
-def map_source(km_id: str) -> Request[KnowledgeMapSource]:
+def map_version_param(version: int | str | None) -> str | None:
+    """The ``version`` query value for ``GET /analysis/file``: ``auto``, ``draft`` or a number.
+
+    ``None`` leaves it out (the server then returns the draft). Words are matched without regard
+    to case, and a string of ASCII digits (``"3"``, from a config file say) counts as a number;
+    anything else raises :class:`~rainbird_ai.RainbirdConfigurationError`.
+    """
+    if version is None:
+        return None
+    if isinstance(version, bool):
+        raise RainbirdConfigurationError("version must be 'auto', 'draft' or a version number")
+    if isinstance(version, int):
+        if version < 0:
+            raise RainbirdConfigurationError("version must not be negative (0 is the draft)")
+        return str(version)
+    if isinstance(version, str):
+        word = version.strip().lower()
+        if word in {"auto", "draft"}:
+            return word
+        if word.isascii() and word.isdigit():
+            return str(int(word))
+    raise RainbirdConfigurationError(
+        f"version must be 'auto', 'draft' or a version number, not {version!r}"
+    )
+
+
+def map_source(km_id: str, version: int | str | None = None) -> Request[KnowledgeMapSource]:
     """``GET /analysis/file/{kmID}``: Raelog source of a map (in the OpenAPI spec since 2026-11).
 
+    ``version`` selects ``auto`` (the live version, else the draft), ``draft``/``0`` or a
+    numbered version (404 if the map has no such version); see :func:`map_version_param`.
     The API still names the source ``rblang``; a ``raelog`` key is accepted too, in case the
     platform renames it.
     """
     segment = path_segment(km_id, "km_id")
+    param = map_version_param(version)
 
     def parse(response: httpx.Response) -> KnowledgeMapSource:
         data = _object(response)
@@ -381,7 +416,8 @@ def map_source(km_id: str) -> Request[KnowledgeMapSource]:
             )
         return KnowledgeMapSource.from_dict(data, km_id=str(km_id))
 
-    return Request(method="GET", path=f"analysis/file/{segment}", parse=parse)
+    params = {"version": param} if param is not None else None
+    return Request(method="GET", path=f"analysis/file/{segment}", params=params, parse=parse)
 
 
 def create_map(name: str, raelog: str, description: str | None = None) -> Request[CreateMapResult]:
@@ -404,8 +440,13 @@ def create_map(name: str, raelog: str, description: str | None = None) -> Reques
         error_fields = {key: data[key] for key in ("err", "errors", "error") if data.get(key)}
         errors = extract_error_messages(error_fields) if error_fields else []
         if errors:
+            km_id = data.get("kmID") or data.get("kmId")
             raise KnowledgeMapError(
-                errors[0] if len(errors) == 1 else "; ".join(errors), errors=errors, body=data
+                errors[0] if len(errors) == 1 else "; ".join(errors),
+                errors=errors,
+                body=data,
+                km_id=str(km_id) if km_id else None,
+                map_id=data.get("id"),
             )
         try:
             return CreateMapResult.from_dict(data, name=clean_name, description=description)
@@ -547,6 +588,35 @@ def add_readme(km_id: str, readme: str) -> Request[ReadmeAdded]:
     )
 
 
+def _validation(response: httpx.Response) -> ValidationResult:
+    data = _object(response)
+    if data.get("valid") is None:
+        raise _missing(data, "valid", response)
+    return ValidationResult.from_dict(data)
+
+
+def _saved_draft(response: httpx.Response) -> ValidationResult:
+    """Parser for ``PUT /maps/{kmID}/draft``: a 2xx must report ``valid: true``.
+
+    The engine answers 400 for Raelog that does not compile (raised as ``MapCompileError`` by
+    the transport). Should a 2xx ever say ``"valid": false``, raise the same error rather than
+    return a report that callers could mistake for a saved draft.
+    """
+    result = _validation(response)
+    if result.valid is not True:
+        errors = [str(error) for error in result.errors]
+        request = _request_of(response)
+        raise MapCompileError(
+            f"Raelog does not compile: {'; '.join(errors) or 'no error given'}",
+            status_code=response.status_code,
+            errors=errors,
+            body=result.raw,
+            method=request.method if request else None,
+            url=str(request.url) if request else None,
+        )
+    return result
+
+
 def validate_raelog(raelog: str) -> Request[ValidationResult]:
     """``POST /validate``: compile Raelog without storing it (the body key is still ``rblang``).
 
@@ -554,11 +624,103 @@ def validate_raelog(raelog: str) -> Request[ValidationResult]:
     the ``valid`` key and leaves the verdict to the caller.
     """
     body = {"rblang": _require(raelog, "raelog")}
+    return Request(
+        method="POST",
+        path="validate",
+        json=body,
+        headers=_V1_HEADERS,
+        parse=_validation,
+        timeout=COMPILE_TIMEOUT,
+    )
 
-    def parse(response: httpx.Response) -> ValidationResult:
+
+# ------------------------------------- map drafts, versions and the live version (undocumented)
+
+# A version's description is stored in a 2,000-character column; the server refuses longer ones.
+MAX_VERSION_MESSAGE = 2000
+
+
+def _map_version(km_id: str) -> Callable[[httpx.Response], MapVersion]:
+    """Parser for the ``{"version": N, "uuid": ...}`` bodies of the version endpoints."""
+    clean_km = str(km_id).strip()
+
+    def parse(response: httpx.Response) -> MapVersion:
         data = _object(response)
-        if data.get("valid") is None:
-            raise _missing(data, "valid", response)
-        return ValidationResult.from_dict(data)
+        number = data.get("version")
+        if isinstance(number, bool) or not isinstance(number, int):
+            raise _missing(data, "version", response)
+        return MapVersion.from_dict(data, km_id=clean_km)
 
-    return Request(method="POST", path="validate", json=body, headers=_V1_HEADERS, parse=parse)
+    return parse
+
+
+def update_draft(km_id: str, raelog: str) -> Request[ValidationResult]:
+    """``PUT /maps/{kmID}/draft``: replace the draft's Raelog if it compiles.
+
+    The body is ``{"rblang": ...}``. 200 returns the compiler report (``valid`` true, plus any
+    warnings); Raelog that does not compile is a 400 with the same report, which the transport
+    raises as :class:`~rainbird_ai.MapCompileError` (the draft is unchanged). Compiling twice can
+    take minutes on a large map, hence :data:`COMPILE_TIMEOUT`.
+    """
+    segment = path_segment(km_id, "km_id")
+    body = {"rblang": _require(raelog, "raelog")}
+    return Request(
+        method="PUT",
+        path=f"maps/{segment}/draft",
+        json=body,
+        headers=_V1_HEADERS,
+        parse=_saved_draft,
+        timeout=COMPILE_TIMEOUT,
+    )
+
+
+def create_version(km_id: str, message: str | None = None) -> Request[MapVersion]:
+    """``POST /maps/{kmID}/versions``: save the draft as the next numbered version.
+
+    The body is ``{"message": ...}`` (the version's description, at most 2,000 characters,
+    checked here) or ``{}``. 201 returns ``{"version": N, "uuid": ...}``. A draft that does not
+    compile is a 400 with a compiler report (:class:`~rainbird_ai.MapCompileError`) and nothing is
+    saved. The draft's tests are copied onto the new version.
+    """
+    segment = path_segment(km_id, "km_id")
+    body: dict[str, Any] = {}
+    if message is not None:
+        if not isinstance(message, str):
+            raise RainbirdConfigurationError("message must be a string")
+        if len(message) > MAX_VERSION_MESSAGE:
+            raise RainbirdConfigurationError(
+                f"message is longer than {MAX_VERSION_MESSAGE} characters ({len(message)})"
+            )
+        body["message"] = message
+    return Request(
+        method="POST",
+        path=f"maps/{segment}/versions",
+        json=body,
+        headers=_V1_HEADERS,
+        parse=_map_version(km_id),
+        timeout=COMPILE_TIMEOUT,  # saving a version compiles the draft too
+    )
+
+
+def set_live(km_id: str, version: int) -> Request[MapVersion]:
+    """``PUT /maps/{kmID}/live``: make saved version ``version`` the live one.
+
+    ``version`` must be a saved version's number, 1 or more (the draft, 0, cannot go live);
+    checked here. 200 returns ``{"version": N, "uuid": ...}``; repeating the call for the
+    version that is already live succeeds again. An unknown number is a 404 (``Can't find
+    Version``).
+    """
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise RainbirdConfigurationError("version must be a saved version's number (an int)")
+    if version < 1:
+        raise RainbirdConfigurationError(
+            "version must be a saved version's number, 1 or more; the draft can't go live"
+        )
+    segment = path_segment(km_id, "km_id")
+    return Request(
+        method="PUT",
+        path=f"maps/{segment}/live",
+        json={"version": version},
+        headers=_V1_HEADERS,
+        parse=_map_version(km_id),
+    )

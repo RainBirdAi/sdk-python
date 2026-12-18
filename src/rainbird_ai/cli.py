@@ -23,7 +23,8 @@ Exit codes: 0 success; 1 API, SDK or file error (message on stderr); 2 usage err
 3 a question is still pending and no input is available (``--no-input``,
 non-interactive stdin or Ctrl-D), or a test run has not finished (``map test-run``,
 ``map run-tests`` after ``--max-wait``); 4 a check failed (``map run-tests`` or
-``map test-run`` found failing tests, ``map validate`` found a Raelog error);
+``map test-run`` found failing tests, ``map validate``, ``map update-draft`` or
+``map save-version`` found a Raelog error);
 130 interrupted.
 """
 
@@ -39,14 +40,16 @@ from dataclasses import asdict, is_dataclass
 from typing import Any, NoReturn, TextIO
 
 from ._answers import SKIP, normalize_facts
-from ._http import env_api_key
-from ._ops import suite_payload
+from ._http import UNSET, Unset, env_api_key
+from ._ops import MAX_VERSION_MESSAGE, map_version_param, suite_payload
 from ._version import __version__
 from .client import Rainbird, Session, engine_version
 from .errors import (
     BadRequestError,
     InvalidAnswerError,
     InvalidFactError,
+    KnowledgeMapError,
+    MapCompileError,
     RainbirdConfigurationError,
     RainbirdError,
     TestRunFailedError,
@@ -63,6 +66,7 @@ from .models import (
     QuestionResponse,
     ResultResponse,
     TestRun,
+    ValidationResult,
 )
 
 EXIT_OK = 0
@@ -98,6 +102,12 @@ def _emit_json(value: Any) -> None:
     print(json.dumps(_to_jsonable(value), indent=2, ensure_ascii=False, default=str))
 
 
+def _timeout(args: argparse.Namespace) -> float | Unset:
+    """``--timeout`` when given; otherwise ``UNSET``, so the SDK keeps its per-endpoint defaults
+    (30 s, and 320 s for the calls that compile a map)."""
+    return UNSET if args.timeout is None else float(args.timeout)
+
+
 def _client(args: argparse.Namespace) -> Rainbird:
     return Rainbird(
         api_key=args.api_key,
@@ -105,7 +115,7 @@ def _client(args: argparse.Namespace) -> Rainbird:
         engine=args.engine,
         evidence_key=args.evidence_key,
         interaction_key=args.interaction_key,
-        timeout=args.timeout,
+        timeout=_timeout(args),
     )
 
 
@@ -262,7 +272,7 @@ def cmd_version(args: argparse.Namespace) -> None:
         with _client(args) as rb:
             version = rb.version()
     else:  # GET /version is public; do not demand a key for a connectivity check
-        version = engine_version(args.base_url, engine=args.engine, timeout=args.timeout)
+        version = engine_version(args.base_url, engine=args.engine, timeout=_timeout(args))
     if args.json:
         _emit_json({"engine": version, "sdk": __version__})
     else:
@@ -573,9 +583,20 @@ def cmd_interactions(args: argparse.Namespace) -> None:
             print(f"{when}  {event.event:<10} {json.dumps(event.values, ensure_ascii=False)}")
 
 
+def _map_version(text: str | None) -> str | None:
+    """``--version`` of ``map get``: ``auto``, ``draft`` or a number (usage error otherwise)."""
+    if text is None:
+        return None
+    try:
+        return map_version_param(text)
+    except RainbirdConfigurationError as exc:
+        _die(str(exc), EXIT_USAGE)
+
+
 def cmd_map_get(args: argparse.Namespace) -> None:
+    version = _map_version(args.version)
     with _client(args) as rb:
-        source = rb.get_map_source(args.km_id)
+        source = rb.get_map_source(args.km_id, version=version)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(source.raelog)
@@ -598,11 +619,37 @@ def _read_text(path: str) -> str:
 def cmd_map_create(args: argparse.Namespace) -> None:
     raelog = _read_text(args.file)
     with _client(args) as rb:
-        result = rb.create_map(args.name, raelog, args.description)
+        try:
+            result = rb.create_map(args.name, raelog, args.description)
+        except KnowledgeMapError as exc:
+            if exc.km_id:
+                print(
+                    f"rainbird: the map was created anyway as {exc.km_id}; fix its Raelog with "
+                    f"rainbird map update-draft {exc.km_id} --file FILE",
+                    file=sys.stderr,
+                )
+            raise
     if args.json:
         _emit_json(result)
     else:
         print(result.km_id)
+
+
+def _print_compile_report(result: ValidationResult, heading: str | None = None) -> None:
+    print(heading or ("valid" if result.valid else "invalid"))
+    for message in result.errors:
+        print(f"  error    {message}")
+    for message in result.warnings:
+        print(f"  warning  {message}")
+
+
+def _report_compile_failure(exc: MapCompileError, args: argparse.Namespace) -> NoReturn:
+    """Print the compiler report of a refused draft or version and exit 4."""
+    if args.json:
+        _emit_json(exc.result)
+    else:
+        _print_compile_report(exc.result, "invalid: nothing was saved")
+    raise SystemExit(EXIT_FAILED)
 
 
 def cmd_map_validate(args: argparse.Namespace) -> None:
@@ -612,13 +659,50 @@ def cmd_map_validate(args: argparse.Namespace) -> None:
     if args.json:
         _emit_json(result)
     else:
-        print("valid" if result.valid else "invalid")
-        for message in result.errors:
-            print(f"  error    {message}")
-        for message in result.warnings:
-            print(f"  warning  {message}")
+        _print_compile_report(result)
     if not result.valid:
         raise SystemExit(EXIT_FAILED)
+
+
+def cmd_map_update_draft(args: argparse.Namespace) -> None:
+    raelog = _read_text(args.file)
+    with _client(args) as rb:
+        try:
+            result = rb.update_draft(args.km_id, raelog)
+        except MapCompileError as exc:
+            _report_compile_failure(exc, args)
+    if args.json:
+        _emit_json(result)
+    else:
+        _print_compile_report(result, f"saved the draft of {args.km_id}" if result.valid else None)
+    if not result.valid:  # the engine answers 400 for this, but never report success for it
+        raise SystemExit(EXIT_FAILED)
+
+
+def cmd_map_save_version(args: argparse.Namespace) -> None:
+    if args.message is not None and len(args.message) > MAX_VERSION_MESSAGE:
+        _die(f"--message is longer than {MAX_VERSION_MESSAGE} characters", EXIT_USAGE)
+    with _client(args) as rb:
+        try:
+            result = rb.create_version(args.km_id, args.message)
+        except MapCompileError as exc:
+            _report_compile_failure(exc, args)
+    if args.json:
+        _emit_json(result)
+    else:
+        suffix = f" ({result.km_version_id})" if result.km_version_id else ""
+        print(f"saved version {result.version} of {result.km_id}{suffix}")
+
+
+def cmd_map_set_live(args: argparse.Namespace) -> None:
+    if args.version < 1:
+        _die("VERSION must be a saved version's number, 1 or more", EXIT_USAGE)
+    with _client(args) as rb:
+        result = rb.set_live(args.km_id, args.version)
+    if args.json:
+        _emit_json(result)
+    else:
+        print(f"version {result.version} of {result.km_id} is live")
 
 
 def cmd_map_add_readme(args: argparse.Namespace) -> None:
@@ -772,7 +856,10 @@ def _add_global_options(parser: argparse.ArgumentParser, *, suppress: bool) -> N
         "--interaction-key", default=default(None), help="x-interaction-key for interaction logs"
     )
     parser.add_argument(
-        "--timeout", type=float, default=default(30.0), help="request timeout in seconds"
+        "--timeout",
+        type=float,
+        default=default(None),
+        help="request timeout in seconds (default: 30; up to 320 for calls that compile a map)",
     )
     parser.add_argument(
         "--json", action="store_true", default=default(False), help="print raw JSON instead of text"
@@ -887,7 +974,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 - one statement 
     p.add_argument("--fact-id", required=True)
     p.add_argument("--tree", action="store_true", help="fetch the whole evidence tree")
     p.add_argument("--max-depth", type=int)
-    p.add_argument("--url", action="store_true", help="also print the Studio evidence URL")
+    p.add_argument("--url", action="store_true", help="also print the Evidence Tree link")
     p.set_defaults(func=cmd_evidence)
 
     p = command("explain", "natural-language explanation of a fact (beta)")
@@ -929,6 +1016,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 - one statement 
     mp = map_command("get", "download the Raelog source of a knowledge map")
     mp.add_argument("km_id")
     mp.add_argument("--out", help="write the Raelog to this file")
+    mp.add_argument(
+        "--version",
+        help="'auto' (live version, else draft), 'draft' or a version number (default: draft)",
+    )
     mp.set_defaults(func=cmd_map_get)
     mp = map_command("create", "create a knowledge map from a Raelog file")
     mp.add_argument("--name", required=True)
@@ -938,6 +1029,18 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 - one statement 
     mp = map_command("validate", "check Raelog without saving it (exit 4 if invalid)")
     mp.add_argument("--file", required=True, help="Raelog (.raelog) file, or '-' for stdin")
     mp.set_defaults(func=cmd_map_validate)
+    mp = map_command("update-draft", "replace a map's draft with a Raelog file (exit 4 if invalid)")
+    mp.add_argument("km_id")
+    mp.add_argument("--file", required=True, help="Raelog (.raelog) file, or '-' for stdin")
+    mp.set_defaults(func=cmd_map_update_draft)
+    mp = map_command("save-version", "save a map's draft as its next numbered version")
+    mp.add_argument("km_id")
+    mp.add_argument("--message", help="the version's description (at most 2,000 characters)")
+    mp.set_defaults(func=cmd_map_save_version)
+    mp = map_command("set-live", "make a saved version the live one")
+    mp.add_argument("km_id")
+    mp.add_argument("version", type=int, metavar="VERSION", help="saved version number (1+)")
+    mp.set_defaults(func=cmd_map_set_live)
     mp = map_command("add-readme", "add a Markdown readme to a map's draft (if it has none)")
     mp.add_argument("km_id")
     mp.add_argument("--file", required=True, help="Markdown file, or '-' for stdin")

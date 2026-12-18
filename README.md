@@ -433,7 +433,7 @@ RainbirdError
 ├── NoPendingQuestionError          answer() with nothing to answer
 ├── InvalidAnswerError              answer does not fit the pending question
 ├── InvalidFactError                fact payload is malformed
-├── KnowledgeMapError               /maps accepted the request but rejected the Raelog
+├── KnowledgeMapError               /maps created the map, but its Raelog does not compile
 ├── NaturalLanguageError            /nl/* endpoint returned an error object
 ├── TestRunFailedError              a knowledge map test run ended with status "failed"
 ├── RainbirdTransportError
@@ -443,6 +443,7 @@ RainbirdError
 ├── UnexpectedResponseError         2xx body that is not JSON or not the documented shape
 └── RainbirdAPIError                non-2xx HTTP response
     ├── BadRequestError             400
+    │   └── MapCompileError         400 with a compiler report (update_draft, create_version)
     ├── AuthenticationError         401
     ├── PermissionDeniedError       403
     ├── NotFoundError               404
@@ -621,16 +622,59 @@ for warning in result.warnings:         # reported only for valid Raelog
 ```
 
 Invalid Raelog is a normal result (HTTP 200), not an exception. The server allows up to 5 minutes
-for very large maps, so you may need `Rainbird(timeout=...)` above the default 30 seconds. A body
-over the size limit (1 MB for tests and readmes, 10 MB for `/validate`) raises
-`RequestTooLargeError` (413).
+for very large maps, so the SDK's own client waits up to 320 seconds for this call (an explicit
+`Rainbird(timeout=...)` or your own `http_client` still decides). A body over the size limit (1 MB
+for tests and readmes, 10 MB for `/validate`) raises `RequestTooLargeError` (413).
+
+### Drafts, versions and the live version
+
+A knowledge map has one editable **draft** and numbered **versions** saved from it; one version is
+**live**, and `rb.start(km_id)` runs on it (on the draft when none is live). These calls let a CI
+job publish a map without Studio:
+
+```python
+from rainbird_ai import MapCompileError
+
+try:
+    report = rb.update_draft(km_id, raelog)     # PUT /maps/{kmID}/draft; saved only if it compiles
+except MapCompileError as exc:                  # a BadRequestError; the draft is unchanged
+    for error in exc.result.errors:             # the same report validate_raelog() returns
+        print(error.line, error.message)
+    raise
+for warning in report.warnings:
+    print(warning)
+
+run = rb.run_tests(km_id)                       # the tests run on the draft
+if run.all_passed:
+    saved = rb.create_version(km_id, "Release 12")   # POST /maps/{kmID}/versions -> MapVersion
+    saved.version, saved.km_version_id               # 3, "<the version's own id>"
+    rb.set_live(km_id, saved.version)                # PUT /maps/{kmID}/live
+
+rb.get_map_source(km_id, version="auto")        # the live version, else the draft
+rb.get_map_source(km_id, version=2)             # a numbered version (404 if there is none)
+```
+
+- `update_draft()` returns the compiler report (`valid` is `True`; check `warnings`). Compiling can
+  take minutes on a very large map, so the SDK's own client waits up to 320 seconds for the reply
+  (also for `create_version()` and `validate_raelog()`), unless you set `timeout=`.
+- `create_version()` copies the draft's tests onto the new version; `message` (the version's
+  description) is at most 2,000 characters, checked before sending. A draft that does not compile
+  raises `MapCompileError` and saves nothing. The new version is not live until `set_live()`.
+- `set_live()` takes a saved version number (1 or more; the draft cannot go live, checked before
+  sending). Repeating it for the live version succeeds again; an unknown number raises
+  `NotFoundError` (`Can't find Version`).
+- Pass the map's own ID: a saved version's ID (`km_version_id`) in its place is a `NotFoundError`.
+- `create_map()` keeps a map whose Raelog does not compile; `KnowledgeMapError.km_id` names it, so
+  you can fix it with `update_draft(exc.km_id, fixed)`.
 
 ## Command line
 
 Installing the package adds a `rainbird` command. It reads the same environment variables as the
 client, and the global options `--api-key`, `--base-url`, `--engine`, `--evidence-key`,
 `--interaction-key`, `--timeout` and `--json` (print the raw API JSON) may be given before or after
-the subcommand (`rainbird --json version` and `rainbird version --json` are equivalent).
+the subcommand (`rainbird --json version` and `rainbird version --json` are equivalent). Without
+`--timeout` the SDK's defaults apply: 30 seconds, and up to 320 seconds for the map commands that
+compile Raelog (`map validate`, `map update-draft`, `map save-version`).
 
 ```bash
 export RAINBIRD_API_KEY=... RAINBIRD_KM_ID=...
@@ -648,6 +692,10 @@ rainbird interactions --session SID --format csv
 rainbird map get KM_ID --out map.raelog                       # GET /analysis/file/{kmID}
 rainbird map create --name "My map" --file map.raelog --description "Claims triage"   # --description is optional
 rainbird map validate --file map.raelog                       # exit 4 if the Raelog is invalid
+rainbird map update-draft KM_ID --file map.raelog             # save the draft; exit 4 if invalid
+rainbird map save-version KM_ID --message "Release 12"        # draft -> next numbered version
+rainbird map set-live KM_ID 3                                 # make version 3 the live one
+rainbird map get KM_ID --version auto                         # live version (else the draft)
 rainbird map add-readme KM_ID --file README.md
 rainbird map get-tests KM_ID --out tests.json                 # list the suite, or save it as JSON
 rainbird map create-tests KM_ID --file tests.json             # a JSON list, or get-tests --json output
@@ -693,7 +741,8 @@ non-interactive stdin or Ctrl-D): the question is printed to stdout (with `--jso
 response plus `"session_id"`) and `rainbird: session SID is waiting for an answer; resume with
 --session SID` to stderr; `3` is also used when a test run has not finished (`map test-run`, or
 `map run-tests` after `--max-wait`); `4` a check failed: `map run-tests` or `map test-run` found
-failing tests, or `map validate` found an error in the Raelog; `130` interrupted.
+failing tests, or `map validate`, `map update-draft` or `map save-version` found an error in the
+Raelog; `130` interrupted.
 
 ## Testing your own code
 

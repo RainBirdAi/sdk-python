@@ -53,6 +53,7 @@ from .models import (
     InteractResponse,
     KnowledgeMapSource,
     KnowledgeMapVersion,
+    MapVersion,
     QueryResponse,
     Question,
     QuestionResponse,
@@ -265,9 +266,11 @@ class AsyncRainbird:
 
     # -- knowledge maps (get_map_source is in the OpenAPI spec, create_map is not) --------
 
-    async def get_map_source(self, km_id: str) -> KnowledgeMapSource:
+    async def get_map_source(
+        self, km_id: str, *, version: int | str | None = None
+    ) -> KnowledgeMapSource:
         """Async version of :meth:`rainbird_ai.Rainbird.get_map_source`."""
-        result: KnowledgeMapSource = await self._send(_ops.map_source(km_id))
+        result: KnowledgeMapSource = await self._send(_ops.map_source(km_id, version))
         return result
 
     async def create_map(
@@ -341,6 +344,23 @@ class AsyncRainbird:
         """Deprecated alias of :meth:`validate_raelog`; emits a :class:`DeprecationWarning`."""
         warn_renamed("AsyncRainbird.validate_rblang()", "AsyncRainbird.validate_raelog()")
         return await self.validate_raelog(rblang)
+
+    # -- map drafts, versions and the live version (undocumented endpoints) -------------
+
+    async def update_draft(self, km_id: str, raelog: str) -> ValidationResult:
+        """Async version of :meth:`rainbird_ai.Rainbird.update_draft` (undocumented endpoint)."""
+        result: ValidationResult = await self._send(_ops.update_draft(km_id, raelog))
+        return result
+
+    async def create_version(self, km_id: str, message: str | None = None) -> MapVersion:
+        """Async version of :meth:`rainbird_ai.Rainbird.create_version` (undocumented endpoint)."""
+        result: MapVersion = await self._send(_ops.create_version(km_id, message))
+        return result
+
+    async def set_live(self, km_id: str, version: int) -> MapVersion:
+        """Async version of :meth:`rainbird_ai.Rainbird.set_live` (undocumented endpoint)."""
+        result: MapVersion = await self._send(_ops.set_live(km_id, version))
+        return result
 
 
 class AsyncSession:

@@ -10,7 +10,7 @@ Hierarchy::
     ├── NoPendingQuestionError          answer() with nothing to answer
     ├── InvalidAnswerError              answer does not fit the pending question
     ├── InvalidFactError                fact payload is malformed
-    ├── KnowledgeMapError               /maps accepted the request but rejected the Raelog
+    ├── KnowledgeMapError               /maps created the map, but its Raelog does not compile
     ├── NaturalLanguageError            /nl/* endpoint returned an error object
     ├── TestRunFailedError              a knowledge map test run ended with status "failed"
     ├── RainbirdTransportError
@@ -20,6 +20,7 @@ Hierarchy::
     ├── UnexpectedResponseError         2xx body that is not the documented shape
     └── RainbirdAPIError                non-2xx HTTP response
         ├── BadRequestError             400
+        │   └── MapCompileError         400 with a compiler report (draft update, new version)
         ├── AuthenticationError         401
         ├── PermissionDeniedError       403
         ├── NotFoundError               404
@@ -34,7 +35,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .models import TestRun
+    from .models import TestRun, ValidationResult
 
 __all__ = [
     "AuthenticationError",
@@ -43,6 +44,7 @@ __all__ = [
     "InvalidAnswerError",
     "InvalidFactError",
     "KnowledgeMapError",
+    "MapCompileError",
     "NaturalLanguageError",
     "NoPendingQuestionError",
     "NotFoundError",
@@ -149,6 +151,23 @@ class BadRequestError(RainbirdAPIError):
     """400: the request is missing a required parameter or a value is invalid."""
 
 
+class MapCompileError(BadRequestError):
+    """400 from a map write whose Raelog does not compile, so nothing was saved.
+
+    Raised by ``update_draft()`` (the draft is unchanged) and ``create_version()`` (no version
+    is created). :attr:`result` is the compiler's report in the same shape as
+    ``validate_raelog()`` returns (``valid`` is ``False``; ``errors`` holds the first error,
+    with its ``line`` when the compiler gives one).
+    """
+
+    @property
+    def result(self) -> ValidationResult:
+        """The compiler report from the response body, as a :class:`ValidationResult`."""
+        from .models import ValidationResult  # noqa: PLC0415 - models imports this module
+
+        return ValidationResult.from_dict(self.body if isinstance(self.body, dict) else {})
+
+
 class AuthenticationError(RainbirdAPIError):
     """401: the API key is missing or invalid."""
 
@@ -184,18 +203,31 @@ class ServerError(RainbirdAPIError):
 class KnowledgeMapError(RainbirdError):
     """``POST /maps`` created the map but its Raelog does not compile (HTTP 201 with ``error``).
 
-    The map is kept: its ``kmID`` and ``id`` are in :attr:`body`.
+    The map is kept, so fix its Raelog with ``update_draft(exc.km_id, raelog)`` or delete it in
+    Studio.
 
     Attributes:
         errors: Parser/validation messages returned by Rainbird.
         body: The full response body for inspection.
+        km_id: The kept map's ``kmID`` (GUID), or ``None`` if the body did not name it.
+        map_id: The kept map's numeric ``id``, or ``None``.
     """
 
-    def __init__(self, message: str, *, errors: list[str] | None = None, body: Any = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        errors: list[str] | None = None,
+        body: Any = None,
+        km_id: str | None = None,
+        map_id: str | int | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.errors = list(errors or [])
         self.body = body
+        self.km_id = km_id
+        self.map_id = map_id
 
 
 class NaturalLanguageError(RainbirdError):
