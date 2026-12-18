@@ -197,7 +197,8 @@ back: `rb.resume(d.session_id).answer("German", question=d.question)`. Pass `ans
 questions answered through `session.run()` (`max_questions` applies), which makes the decision
 always final. An empty result is `NO_RESULT` (`decision` is `None`, or `False` for a subject +
 object check), not an error; API and network failures raise as usual. Evidence fetching is off
-by default because it costs one request per node and needs the map's evidence key
+by default because it costs extra requests (`"tree"` is usually one `?full=true` request, or one
+per node with `evidence_depth`) and needs the map's evidence key
 (`evidence_key=` or `RAINBIRD_EVIDENCE_KEY`). `use_draft`, `version` and `context_id` are
 forwarded to `start()`.
 The async twin is `await AsyncRainbird.decide(...)`, and the CLI has `rainbird decide`.

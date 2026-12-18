@@ -598,7 +598,10 @@ class TestErrorForResponse:
         ("status", "message"),
         [
             (409, "The request conflicts with what is stored; nothing was changed"),
-            (413, "The request body is too large"),
+            (
+                413,
+                "Too large: the request body, or for full evidence the response, is over the limit",
+            ),
         ],
     )
     def test_409_and_413_default_messages(self, status: int, message: str) -> None:

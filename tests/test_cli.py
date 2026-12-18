@@ -2199,6 +2199,17 @@ class TestMapLifecycle:
         assert fake.last.query == "filter=rblang"
         assert result.out == RBLANG + "\n"
 
+    def test_map_get_warns_when_no_raelog_comes_back(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path
+    ) -> None:
+        fake.map_source_body = {}  # the API omits empty fields: an empty map looks like this
+        out = tmp_path / "map.raelog"
+        result = run("map", "get", KM_ID, "--out", str(out))
+        assert result.code == 0  # an empty map is not an error
+        assert "warning: no Raelog came back" in result.err
+        assert out.read_text(encoding="utf-8") == ""
+        assert "warning" not in run("map", "get", KM_ID, "--json").err  # --json shows it as is
+
     @pytest.mark.parametrize("bad", ["\u00b2", "-1", "1.5"])
     def test_map_get_odd_versions_are_usage_errors_not_tracebacks(
         self, run: Runner, fake: FakeRainbird, bad: str

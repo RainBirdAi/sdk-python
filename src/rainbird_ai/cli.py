@@ -599,6 +599,13 @@ def cmd_map_get(args: argparse.Namespace) -> None:
     parts = None if args.json else "raelog"
     with _client(args) as rb:
         source = rb.get_map_source(args.km_id, version=version, filter=parts)
+    if not source.raelog.strip() and not args.json:
+        # The API omits empty fields, so an empty map and a body that is not map data at all
+        # (say a proxy's {}) look the same: say so rather than fail a genuinely empty map.
+        print(
+            f"rainbird: warning: no Raelog came back for {args.km_id} (the map may be empty)",
+            file=sys.stderr,
+        )
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(source.raelog)

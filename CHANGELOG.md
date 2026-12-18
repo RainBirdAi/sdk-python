@@ -16,7 +16,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `GET /analysis/evidence/{factID}/{sessionID}?full=true` (engine 4.123.0 and later) and returns
   the whole tree nested in one response: each relationship `Condition` carries its fact's own
   `evidence`, or `repeated=True` where that fact is expanded elsewhere, or an `evidence_error`.
-  Over 8 MiB the server answers 413 (`RequestTooLargeError`).
+  Over 8 MiB the server answers 413 (`RequestTooLargeError`). On engine 4.125.0 and later the
+  facts used by expression functions are nested too: `ExpressionCondition.fact_evidence` maps
+  each such fact ID to its `Evidence`.
 - `get_map_source(..., filter=...)`: `"raelog"` (skips the saved Studio data), `"concepts"`,
   `"relationships"` or a list of them, sent as repeated `filter=` parameters. Unknown names raise
   `RainbirdConfigurationError` (the server would silently ignore them).
@@ -65,15 +67,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the first request: one too big for a request on its own, or one JSON cannot carry, raises
   `InvalidFactError` and nothing is sent.
 - `evidence_tree()` fetches the whole tree in one `?full=true` request by default and asks
-  separately only for the facts that response does not expand (such as facts used inside
-  expression functions), so it returns the same list as before, usually in one request instead
-  of one per node. It falls back to the node-by-node walk when the tree is over 8 MiB, too deep to
-  parse, or the engine ignores `full`; `full=False` or a `max_depth` keeps the node-by-node walk.
+  separately only for the facts that response does not expand (`WA:XX` facts, and before engine
+  4.125.0 facts used inside expression functions), so it returns the same list as before,
+  usually in one request instead of one per node. It falls back to the node-by-node walk when the
+  tree is over 8 MiB or too deep to parse, when the full request times out or fails with a 5xx,
+  or when the engine ignores `full`; `full=False` or a `max_depth` keeps the node-by-node walk.
   `decide(evidence="tree")` and `rainbird evidence --tree` use it too. `iter_evidence_tree()`
   still makes one request per node.
 - `get_map_source()` no longer raises when a response has no `rblang` (the spec omits it when it
   is empty or not selected); a body that carries only error messages still raises.
-- `rainbird map get` without `--json` asks only for the source (`filter=rblang`).
+- `rainbird map get` without `--json` asks only for the source (`filter=rblang`), and warns on
+  stderr when no Raelog comes back (the API sends `{}` for an empty map).
 - Concurrent `inject()` calls on the same `AsyncSession` now wait for each other instead of
   interleaving their batches (parallel injects into one session overwrite each other).
 - `validate_raelog()`, `update_draft()` and `create_version()` wait up to 320 seconds for the

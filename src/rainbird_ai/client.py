@@ -47,7 +47,9 @@ from .errors import (
     NoPendingQuestionError,
     RainbirdConfigurationError,
     RainbirdError,
+    RainbirdTimeoutError,
     RequestTooLargeError,
+    ServerError,
     TestRunFailedError,
     TestRunTimeoutError,
     UnexpectedResponseError,
@@ -818,11 +820,13 @@ class Session:
 
         By default (``full=True``, no ``max_depth``) the tree comes from one ``GET
         /analysis/evidence/{factID}/{sessionID}?full=true`` request instead of one request per
-        node; facts that response does not expand (for example facts used inside expression
-        functions) are fetched one by one, so the result is the same list a node-by-node walk
-        returns, nodes in the single-fact shape. If the tree is too big for one response (413,
-        over 8 MiB) or too deep to parse, or the engine predates ``full`` (4.123.0), it falls
-        back to the node-by-node walk. ``full=False``, or a ``max_depth``, walks node by node.
+        node. Facts that response does not expand (``WA:XX`` facts, and before engine 4.125.0
+        facts used inside expression functions) are fetched one by one, so the result is the
+        same list a node-by-node walk returns, nodes in the single-fact shape. If the tree is too
+        big for one response (413, over 8 MiB) or too deep to parse, the full request times out
+        or fails with a 5xx (after the usual retries), or the engine predates ``full``
+        (4.123.0), it falls back to the node-by-node walk. ``full=False``, or a ``max_depth``,
+        walks node by node.
         """
         cache = self._full_tree(fact_id, evidence_key) if full and max_depth is None else {}
         return list(self._walk_evidence(fact_id, max_depth, evidence_key, cache))
@@ -843,8 +847,10 @@ class Session:
         key = evidence_key if evidence_key is not None else self.client.config.evidence_key
         try:
             index: dict[str, Evidence] = self._send(_ops.evidence_index(fact_id, self.id, key))
-        except (RequestTooLargeError, UnexpectedResponseError):
-            return {}  # over 8 MiB (413) or too deep to parse
+        except (RequestTooLargeError, UnexpectedResponseError, RainbirdTimeoutError, ServerError):
+            # Over 8 MiB (413), too deep to parse, or too slow / failed on the server: a full
+            # tree is much heavier to build than one node, so walk it node by node instead.
+            return {}
         return index
 
     def _walk_evidence(
@@ -862,6 +868,7 @@ class Session:
                 continue
             seen.add(current)
             node = cache.get(current) or self.evidence(current, evidence_key=evidence_key)
+            seen.add(node.fact_id)  # the server may name the root differently
             yield node
             if max_depth is not None and depth >= max_depth:
                 continue

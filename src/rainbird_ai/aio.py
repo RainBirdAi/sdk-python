@@ -52,7 +52,9 @@ from .errors import (
     NoPendingQuestionError,
     RainbirdConfigurationError,
     RainbirdError,
+    RainbirdTimeoutError,
     RequestTooLargeError,
+    ServerError,
     UnexpectedResponseError,
 )
 from .models import (
@@ -604,8 +606,10 @@ class AsyncSession:
             index: dict[str, Evidence] = await self._send(
                 _ops.evidence_index(fact_id, self.id, key)
             )
-        except (RequestTooLargeError, UnexpectedResponseError):
-            return {}  # over 8 MiB (413) or too deep to parse
+        except (RequestTooLargeError, UnexpectedResponseError, RainbirdTimeoutError, ServerError):
+            # Over 8 MiB (413), too deep to parse, or too slow / failed on the server: a full
+            # tree is much heavier to build than one node, so walk it node by node instead.
+            return {}
         return index
 
     async def _walk_evidence(
@@ -623,6 +627,7 @@ class AsyncSession:
                 continue
             seen.add(current)
             node = cache.get(current) or await self.evidence(current, evidence_key=evidence_key)
+            seen.add(node.fact_id)  # the server may name the root differently
             yield node
             if max_depth is not None and depth >= max_depth:
                 continue

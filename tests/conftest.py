@@ -499,6 +499,7 @@ class FakeRainbird:
     readmes: dict[str, str] = field(default_factory=dict)  # kmID -> draft readme
     supports_full_evidence: bool = True  # False: ignore ?full=true like an engine before 4.123.0
     full_evidence_too_large: bool = False  # True: ?full=true answers 413 like a tree over 8 MiB
+    nest_function_facts: bool = True  # False: don't nest function facts, like engines < 4.125.0
     drafts: dict[str, str] = field(default_factory=dict)  # kmID -> draft Raelog after update
     map_versions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # kmID -> saved
     live_versions: dict[str, int] = field(default_factory=dict)  # kmID -> live version number
@@ -765,22 +766,38 @@ class FakeRainbird:
 
     def _nested_evidence(self, root: dict[str, Any]) -> dict[str, Any]:
         """``?full=true`` like engine-router's nestEvidence: depth first, each fact expanded once,
-        later mentions ``repeated``, unknown facts ``evidenceError``, ``WA:XX`` facts skipped."""
+        later mentions ``repeated``, unknown facts ``evidenceError``, ``WA:XX`` facts skipped.
+
+        The references are those of galvatron's ``evidence.References``: each condition, then
+        the facts of its expression's functions (function names sorted). With
+        ``nest_function_facts = False`` only conditions are nested, as before engine 4.125.0.
+        """
         seen = {root["factID"]}
+
+        def references(rule: dict[str, Any]) -> list[dict[str, Any]]:
+            refs: list[dict[str, Any]] = []
+            for condition in rule.get("conditions", []):
+                refs.append(condition)
+                if not self.nest_function_facts:
+                    continue
+                functions = (condition.get("expression") or {}).get("functions") or {}
+                for name in sorted(functions):
+                    refs.extend(
+                        f for f in functions[name].get("facts") or [] if isinstance(f, dict)
+                    )
+            return [r for r in refs if r.get("factID") and not r["factID"].startswith("WA:XX")]
 
         def nest(node: dict[str, Any]) -> dict[str, Any]:
             node = copy.deepcopy(node)
-            for condition in (node.get("rule") or {}).get("conditions", []):
-                fact_id = condition.get("factID") or ""
-                if not fact_id or fact_id.startswith("WA:XX"):
-                    continue
+            for ref in references(node.get("rule") or {}):
+                fact_id = ref["factID"]
                 if fact_id in seen:
-                    condition["repeated"] = True
+                    ref["repeated"] = True
                 elif fact_id not in self.evidence:
-                    condition["evidenceError"] = "fact not found"
+                    ref["evidenceError"] = "fact not found"
                 else:
                     seen.add(fact_id)
-                    condition["evidence"] = nest(self.evidence[fact_id])
+                    ref["evidence"] = nest(self.evidence[fact_id])
             return node
 
         return nest(root)

@@ -20,11 +20,13 @@ from rainbird_ai import (
     PermissionDeniedError,
     Rainbird,
     RainbirdConfigurationError,
+    RainbirdTimeoutError,
     RequestTooLargeError,
     UnexpectedResponseError,
+    _ops,
 )
 from rainbird_ai._http import Repeated, clean_params
-from rainbird_ai.models import Condition
+from rainbird_ai.models import Condition, ExpressionCondition
 from tests.conftest import (
     API_KEY,
     BASE_URL,
@@ -124,6 +126,22 @@ class TestFullEvidence:
         )
         assert missing.evidence_error == "fact not found"
 
+    def test_function_facts_carry_their_nested_evidence(
+        self, session: Any, fake: FakeRainbird
+    ) -> None:
+        fake.evidence.update(
+            {"R": node("R", expression_facts=("E",)), "E": node("E", "E1"), "E1": node("E1")}
+        )
+        fake.evidence["R"]["rule"]["conditions"].append(
+            {"factID": "E", "relationship": "r", "subject": "Tom", "object": "E"}
+        )
+        expression, later = session.evidence("R", full=True).rule.conditions
+        assert isinstance(expression, ExpressionCondition)
+        nested = expression.fact_evidence["E"]  # E is expanded under the function...
+        assert nested.fact_id == "E" and nested.rule is not None
+        assert nested.rule.conditions[0].evidence.fact_id == "E1"
+        assert later.repeated is True and later.evidence is None  # ...so this one is "repeated"
+
     def test_plain_conditions_have_no_nested_evidence_and_a_short_repr(self, session: Any) -> None:
         condition = session.evidence(ROOT).rule.conditions[0]
         assert (condition.evidence, condition.repeated, condition.evidence_error) == (
@@ -169,6 +187,7 @@ class TestEvidenceTreeUsesOneRequest:
     def test_facts_the_full_response_does_not_expand_are_fetched_alone(
         self, session: Any, fake: FakeRainbird
     ) -> None:
+        fake.nest_function_facts = False  # engines before 4.125.0 nest conditions only
         fake.evidence.update(
             {
                 "R": node("R", "A", "WA:XX:1", expression_facts=("E",)),
@@ -181,6 +200,62 @@ class TestEvidenceTreeUsesOneRequest:
         assert [n.fact_id for n in tree] == ["R", "A", "WA:XX:1", "E"]
         assert evidence_calls(fake) == [("R", "full=true"), ("WA:XX:1", ""), ("E", "")]
         assert tree == session.evidence_tree("R", full=False)
+
+    def test_function_facts_nested_by_the_engine_need_no_extra_request(
+        self, session: Any, fake: FakeRainbird
+    ) -> None:
+        # Engine 4.125.0+ nests evidence under expression-function facts too (RB-8463). E is met
+        # first inside count(...) and carries its subtree there; the later condition on E is
+        # only "repeated".
+        fake.evidence.update(
+            {
+                "R": node("R", expression_facts=("E",)),
+                "E": node("E", "E1"),
+                "E1": node("E1", "E2"),
+                "E2": node("E2"),
+            }
+        )
+        fake.evidence["R"]["rule"]["conditions"].append(
+            {"factID": "E", "relationship": "r", "subject": "Tom", "object": "E"}
+        )
+        tree = session.evidence_tree("R")
+        assert [n.fact_id for n in tree] == ["R", "E", "E1", "E2"]
+        assert evidence_calls(fake) == [("R", "full=true")]  # one request for the whole tree
+        assert [n.raw for n in tree] == [fake.evidence[f] for f in ("R", "E", "E1", "E2")]
+        assert tree == session.evidence_tree("R", full=False)
+
+    def test_falls_back_to_the_walk_on_a_server_error(
+        self, session: Any, fake: FakeRainbird, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("time.sleep", lambda _: None)  # skip the retry back-off
+        for _ in range(3):  # the first try and both retries of the full request
+            fake.fail_next(500, {"err": ["engine failed"]})
+        tree = session.evidence_tree(ROOT)
+        assert [n.fact_id for n in tree] == [ROOT, IF_FACT, AF_FACT]
+        assert evidence_calls(fake)[-3:] == [(ROOT, ""), (IF_FACT, ""), (AF_FACT, "")]
+
+    def test_falls_back_to_the_walk_on_a_timeout(
+        self, session: Any, fake: FakeRainbird, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_send = type(session)._send
+
+        def send(self: Any, request: Any, *args: Any) -> Any:
+            if (request.params or {}).get("full"):  # the ?full=true request
+                raise RainbirdTimeoutError("read timed out", method="GET", url="x")
+            return real_send(self, request, *args)
+
+        monkeypatch.setattr(type(session), "_send", send)
+        tree = session.evidence_tree(ROOT)
+        assert [n.fact_id for n in tree] == [ROOT, IF_FACT, AF_FACT]
+        assert evidence_calls(fake) == [(ROOT, ""), (IF_FACT, ""), (AF_FACT, "")]
+
+    def test_a_root_the_server_names_differently_appears_once(
+        self, session: Any, fake: FakeRainbird
+    ) -> None:
+        # "alias" answers with factID "R", and R's child points back at "R".
+        fake.evidence.update({"alias": node("R", "A"), "R": node("R", "A"), "A": node("A", "R")})
+        for full in (True, False):
+            assert [n.fact_id for n in session.evidence_tree("alias", full=full)] == ["R", "A"]
 
     def test_falls_back_to_the_walk_on_413(self, session: Any, fake: FakeRainbird) -> None:
         fake.full_evidence_too_large = True
@@ -293,6 +368,18 @@ class TestDeepTrees:
             rb.evidence("sid", "F0", full=True)
         calls.clear()
         tree = rb.resume("sid").evidence_tree("F0")
+        assert len(tree) == self.DEPTH
+        assert calls[0] == "F0?full" and len(calls) == self.DEPTH + 1
+
+    def test_evidence_tree_walks_when_the_index_is_too_deep_to_build(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def too_deep(*args: Any, **kwargs: Any) -> Any:
+            raise RecursionError("maximum recursion depth exceeded")
+
+        monkeypatch.setattr(_ops, "_full_evidence_index", too_deep)
+        rb, calls = self._client()
+        tree = rb.resume("sid").evidence_tree("F0")  # no bare RecursionError escapes
         assert len(tree) == self.DEPTH
         assert calls[0] == "F0?full" and len(calls) == self.DEPTH + 1
 

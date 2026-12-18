@@ -486,7 +486,7 @@ _STATUS_DEFAULTS = {
     403: "Your API key does not permit access to this resource",
     404: "The resource (session, knowledge map or fact) could not be found",
     409: "The request conflicts with what is stored; nothing was changed",
-    413: "The request body is too large",
+    413: "Too large: the request body, or for full evidence the response, is over the limit",
     429: "Too many requests",
 }
 

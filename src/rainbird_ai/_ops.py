@@ -290,14 +290,22 @@ def evidence_index(
     fact_id: str, session_id: str, evidence_key: str | None = None
 ) -> Request[dict[str, Evidence]]:
     """``?full=true`` for :meth:`~rainbird_ai.Session.evidence_tree`: every fact in the tree,
-    keyed by fact ID, each in its single-fact shape (see ``models._full_evidence_index``)."""
-    return _evidence_request(
-        fact_id,
-        session_id,
-        evidence_key,
-        True,
-        lambda r: _full_evidence_index(_object(r), requested_id=str(fact_id)),
-    )
+    keyed by fact ID, each in its single-fact shape (see ``models._full_evidence_index``).
+
+    A tree too deep to build raises :class:`~rainbird_ai.UnexpectedResponseError`, never a bare
+    ``RecursionError``, so ``evidence_tree()`` falls back to walking it node by node."""
+
+    def parse(response: httpx.Response) -> dict[str, Evidence]:
+        data = _object(response)
+        try:
+            return _full_evidence_index(data, requested_id=str(fact_id))
+        except RecursionError:
+            raise UnexpectedResponseError(
+                "the evidence tree is nested too deeply to build",
+                status_code=response.status_code,
+            ) from None
+
+    return _evidence_request(fact_id, session_id, evidence_key, True, parse)
 
 
 def interactions_json(

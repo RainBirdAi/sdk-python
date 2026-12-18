@@ -817,8 +817,10 @@ class Condition(_RawMixin):
     In a full evidence tree (``evidence(..., full=True)``) a condition also carries the evidence
     of its own fact: ``evidence`` is that nested :class:`Evidence` (expanded once per tree),
     ``repeated`` is ``True`` where the fact is already expanded elsewhere in the same response
-    (find it by ``fact_id``), and ``evidence_error`` says why there is none (the fact is not in
-    the session). Conditions on engine-made facts (``WA:XX``) carry none of the three.
+    (find it by ``fact_id``, in another condition's ``evidence`` or in an
+    :class:`ExpressionCondition`'s ``fact_evidence``), and ``evidence_error`` says why there is
+    none (the fact is not in the session). Conditions on engine-made facts (``WA:XX``) carry none
+    of the three. ``Session.evidence_tree()`` resolves all of this into a flat list for you.
     """
 
     subject: Any
@@ -860,7 +862,13 @@ class Condition(_RawMixin):
 
 @dataclass(frozen=True)
 class ExpressionCondition(_RawMixin):
-    """An expression condition of a rule (``%AGE is greater than 18``) and its evaluation."""
+    """An expression condition of a rule (``%AGE is greater than 18``) and its evaluation.
+
+    In a full evidence tree (``evidence(..., full=True)``, engine 4.125.0 and later) the facts
+    used by the expression's functions carry nested evidence too. ``fact_evidence`` maps each
+    such fact ID to its :class:`Evidence`; the raw entries stay in ``functions``, where a fact
+    expanded elsewhere has ``"repeated": true`` and one not in the session ``"evidenceError"``.
+    """
 
     text: str | None
     value: str | None
@@ -869,20 +877,30 @@ class ExpressionCondition(_RawMixin):
     salience: int | float | None = None
     impact: int | float | None = None
     alt: str | None = None
+    fact_evidence: dict[str, Evidence] = field(default_factory=dict, repr=False)
     raw: JSON = field(repr=False, default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: JSON) -> ExpressionCondition:
         expr = _as_dict(_get(data, "expression"))
         was_met = _get(data, "wasMet")
+        functions = _as_dict(_get(expr, "functions"))
+        fact_evidence: dict[str, Evidence] = {}
+        for call in functions.values():
+            for fact in _as_list(_as_dict(call).get("facts")):
+                nested = _as_dict(fact).get("evidence")
+                fid = _as_dict(fact).get("factID")
+                if fid and isinstance(nested, dict):
+                    fact_evidence.setdefault(str(fid), Evidence.from_dict(nested))
         return cls(
             text=_get(expr, "text"),
             value=_get(expr, "value"),
             was_met=None if was_met is None else _as_bool(was_met),
-            functions=_as_dict(_get(expr, "functions")),
+            functions=functions,
             salience=_as_number(_get(data, "salience")),
             impact=_as_number(_get(data, "impact")),
             alt=_get(data, "alt"),
+            fact_evidence=fact_evidence,
             raw=data,
         )
 
@@ -1009,19 +1027,49 @@ class InteractionEvent(_RawMixin):
         )
 
 
-# Keys a full evidence response (``?full=true``) adds to a rule's relationship conditions.
+# Keys a full evidence response (``?full=true``) adds to a fact reference: a relationship
+# condition, or (engine 4.125.0+) a fact used by an expression function.
 _FULL_EVIDENCE_KEYS = ("evidence", "repeated", "evidenceError")
+
+
+def _strip_reference(ref: dict[str, Any], stack: list[Any]) -> dict[str, Any]:
+    """``ref`` without the full-evidence keys; its nested evidence, if any, goes on ``stack``."""
+    if isinstance(ref.get("evidence"), dict):
+        stack.append(ref["evidence"])
+    return {k: v for k, v in ref.items() if k not in _FULL_EVIDENCE_KEYS}
+
+
+def _strip_condition(condition: dict[str, Any], stack: list[Any]) -> dict[str, Any]:
+    """A rule condition in its single-fact shape, with the nested evidence moved to ``stack``.
+
+    Like the engine's ``evidence.References``, this covers the condition itself and every fact
+    in its expression's functions (``expression.functions[name].facts[i]``).
+    """
+    flat = _strip_reference(condition, stack)
+    expression = flat.get("expression")
+    functions = expression.get("functions") if isinstance(expression, dict) else None
+    if not isinstance(expression, dict) or not isinstance(functions, dict):
+        return flat
+    flat_functions: dict[str, Any] = {}
+    for name, function in functions.items():  # keep the response's key order
+        facts = function.get("facts") if isinstance(function, dict) else None
+        if isinstance(function, dict) and isinstance(facts, list):
+            stripped = [_strip_reference(f, stack) if isinstance(f, dict) else f for f in facts]
+            flat_functions[name] = {**function, "facts": stripped}
+        else:
+            flat_functions[name] = function
+    return {**flat, "expression": {**expression, "functions": flat_functions}}
 
 
 def _full_evidence_index(data: JSON, requested_id: str | None = None) -> dict[str, Evidence]:
     """Every fact in a full evidence response, as the node its own evidence request returns.
 
     Walks the nested response without recursion (it can be hundreds of facts deep). Each node is
-    rebuilt from a copy of its JSON with the nested ``evidence``/``repeated``/``evidenceError``
-    keys removed from its conditions, which makes it equal to what ``GET
-    /analysis/evidence/{factID}/{sessionID}`` returns for that fact alone. An engine that ignores
-    ``full=true`` answers with the root only, so the index then holds just the root. The root is
-    also stored under ``requested_id``, in case the response names it differently.
+    rebuilt with the nested ``evidence``/``repeated``/``evidenceError`` keys removed from its
+    conditions and from the facts its expression functions use, which makes it equal to what
+    ``GET /analysis/evidence/{factID}/{sessionID}`` returns for that fact alone. An engine that
+    ignores ``full=true`` answers with the root only, so the index then holds just the root. The
+    root is also stored under ``requested_id``, in case the response names it differently.
     """
     index: dict[str, Evidence] = {}
     stack: list[Any] = [data]
@@ -1032,16 +1080,9 @@ def _full_evidence_index(data: JSON, requested_id: str | None = None) -> dict[st
         rule = node.get("rule")
         conditions = rule.get("conditions") if isinstance(rule, dict) else None
         if isinstance(rule, dict) and isinstance(conditions, list):
-            flat_conditions: list[Any] = []
-            for condition in conditions:
-                if not isinstance(condition, dict):
-                    flat_conditions.append(condition)
-                    continue
-                if isinstance(condition.get("evidence"), dict):
-                    stack.append(condition["evidence"])
-                flat_conditions.append(
-                    {k: v for k, v in condition.items() if k not in _FULL_EVIDENCE_KEYS}
-                )
+            flat_conditions = [
+                _strip_condition(c, stack) if isinstance(c, dict) else c for c in conditions
+            ]
             node = {**node, "rule": {**rule, "conditions": flat_conditions}}
         fact_id = str(_get(node, "factID", "factId", "id", default=""))
         if fact_id and fact_id not in index:
