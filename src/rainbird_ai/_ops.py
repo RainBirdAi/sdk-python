@@ -19,6 +19,7 @@ from ._http import (
     NL_VERSION,
     Repeated,
     Request,
+    _request_of,
     clean_key,
     encode_json,
     extract_error_messages,
@@ -29,6 +30,7 @@ from ._http import (
 from .errors import (
     InvalidFactError,
     KnowledgeMapError,
+    MapCompileError,
     NaturalLanguageError,
     RainbirdConfigurationError,
     UnexpectedResponseError,
@@ -152,20 +154,13 @@ def _pack(pieces: list[bytes], max_bytes: int, max_count: int | None) -> list[by
     return bodies
 
 
-def inject_batches(
-    session_id: str, facts: list[dict[str, Any]], *, batch_size: int | None = None
-) -> list[Request[InjectResponse]]:
-    """``POST /{sessionID}/inject`` requests for ``facts``, in order, to be sent one at a time.
+def encode_inject_facts(facts: list[dict[str, Any]]) -> list[bytes]:
+    """Encode each normalised fact as JSON and check it fits in one inject request on its own.
 
-    Each body is the facts' JSON array, encoded once here (so its size is exact) and at most
-    :data:`MAX_INJECT_BYTES` long; ``batch_size`` also caps the facts per request. Everything is
-    checked before a request exists, so a call either sends all of its batches or none: a fact
-    that cannot be encoded, or one that alone exceeds the limit, raises
-    :class:`~rainbird_ai.InvalidFactError` and ``batch_size < 1``
-    :class:`~rainbird_ai.RainbirdConfigurationError`.
+    Raises :class:`~rainbird_ai.InvalidFactError` for a fact that JSON cannot carry or that is
+    over :data:`MAX_INJECT_BYTES` by itself. ``inject_batches`` uses it, and so do ``decide()``
+    and the CLI to refuse such facts before a session is started.
     """
-    if batch_size is not None and batch_size < 1:
-        raise RainbirdConfigurationError("batch_size must be at least 1")
     pieces: list[bytes] = []
     for index, fact in enumerate(facts):
         try:
@@ -178,6 +173,29 @@ def inject_batches(
                 " bytes an inject request may carry; nothing was sent"
             )
         pieces.append(piece)
+    return pieces
+
+
+def inject_batches(
+    session_id: str, facts: list[dict[str, Any]], *, batch_size: int | None = None
+) -> list[Request[InjectResponse]]:
+    """``POST /{sessionID}/inject`` requests for ``facts``, in order, to be sent one at a time.
+
+    Each body is the facts' JSON array, encoded once here (so its size is exact) and at most
+    :data:`MAX_INJECT_BYTES` long; ``batch_size`` also caps the facts per request. Every fact is
+    checked before a request exists, so a fact that cannot be encoded, or one that alone exceeds
+    the limit, raises :class:`~rainbird_ai.InvalidFactError` and nothing is sent; a
+    ``batch_size`` that is not an int of 1 or more raises
+    :class:`~rainbird_ai.RainbirdConfigurationError`. Only these local checks are all or
+    nothing: if the server refuses a later batch, the earlier ones have already been applied.
+    """
+    if batch_size is not None and (
+        isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1
+    ):
+        raise RainbirdConfigurationError(
+            f"batch_size must be an int of 1 or more, got {batch_size!r}"
+        )
+    pieces = encode_inject_facts(facts)
     path = f"{path_segment(session_id, 'session_id')}/inject"
     return [
         Request(
@@ -767,6 +785,28 @@ def _validation(response: httpx.Response) -> ValidationResult:
     return ValidationResult.from_dict(data)
 
 
+def _saved_draft(response: httpx.Response) -> ValidationResult:
+    """Parser for ``PUT /maps/{kmID}/draft``: a 2xx must report ``valid: true``.
+
+    The engine answers 400 for Raelog that does not compile (raised as ``MapCompileError`` by
+    the transport). Should a 2xx ever say ``"valid": false``, raise the same error rather than
+    return a report that callers could mistake for a saved draft.
+    """
+    result = _validation(response)
+    if result.valid is not True:
+        errors = [str(error) for error in result.errors]
+        request = _request_of(response)
+        raise MapCompileError(
+            f"Raelog does not compile: {'; '.join(errors) or 'no error given'}",
+            status_code=response.status_code,
+            errors=errors,
+            body=result.raw,
+            method=request.method if request else None,
+            url=str(request.url) if request else None,
+        )
+    return result
+
+
 def validate_raelog(raelog: str) -> Request[ValidationResult]:
     """``POST /validate``: compile Raelog without storing it (the body key is still ``rblang``).
 
@@ -819,7 +859,7 @@ def update_draft(km_id: str, raelog: str) -> Request[ValidationResult]:
         path=f"maps/{segment}/draft",
         json=body,
         headers=_V1_HEADERS,
-        parse=_validation,
+        parse=_saved_draft,
         timeout=COMPILE_TIMEOUT,
     )
 

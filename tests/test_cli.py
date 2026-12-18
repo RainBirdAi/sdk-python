@@ -1334,6 +1334,17 @@ class TestInject:
         assert "missing required field(s): relationship" in result.err
         assert fake.requests == []
 
+    def test_oversized_fact_is_a_usage_error_before_any_request(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "big.json"
+        big = {"subject": "Tom", "relationship": "note", "object": "x" * 200_000}
+        path.write_text(json.dumps([big]), encoding="utf-8")
+        result = run("query", "-r", "speaks", "-s", "Tom", "--km-id", KM_ID, "--file", str(path))
+        assert result.code == 2  # refused locally, before the session is started
+        assert result.err.startswith("rainbird: invalid fact: fact 0 is ")
+        assert fake.requests == []
+
     def test_malformed_json_file_is_a_usage_error(
         self, run: Runner, fake: FakeRainbird, tmp_path: Path
     ) -> None:
@@ -2154,11 +2165,11 @@ class TestMapLifecycle:
         assert result.code == 4
         assert result.out.startswith("invalid: nothing was saved\n")
 
-    def test_save_version_message_too_long_exits_1_before_any_request(
+    def test_save_version_message_too_long_is_a_usage_error(
         self, run: Runner, fake: FakeRainbird
     ) -> None:
         result = run("map", "save-version", KM_ID, "--message", "x" * 2001)
-        assert result.code == 1
+        assert result.code == 2
         assert "longer than 2000 characters" in result.err
         assert fake.requests == []
 
@@ -2225,9 +2236,9 @@ class TestMapLifecycle:
         path.write_text(RBLANG, encoding="utf-8")
         fake.fail_next(200, VALIDATE_ERROR)  # an engine that answered 200 with valid: false
         result = run("map", "update-draft", KM_ID, "--file", str(path))
-        assert result.code == 4
-        assert result.out.startswith("invalid\n")
-        assert "saved" not in result.out
+        assert result.code == 4  # update_draft() itself raises MapCompileError for this now
+        assert result.out.startswith("invalid: nothing was saved\n")
+        assert "saved the draft" not in result.out
 
     def test_map_get_bad_version_is_a_usage_error(self, run: Runner, fake: FakeRainbird) -> None:
         result = run("map", "get", KM_ID, "--version", "latest")

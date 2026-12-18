@@ -1752,7 +1752,7 @@ class MapVersion(_RawMixin):
 
     @classmethod
     def from_dict(cls, data: JSON, *, km_id: str = "") -> MapVersion:
-        number = _get(data, "version", "number")
+        number = data.get("version")
         if isinstance(number, bool) or not isinstance(number, int):
             raise UnexpectedResponseError("response did not include a version number", body=data)
         version_id = _get(data, "uuid", "kmVersionID", "versionID")

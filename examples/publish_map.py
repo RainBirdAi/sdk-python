@@ -6,9 +6,14 @@
 4. ``create_version()``: save the draft as the next numbered version
 5. ``set_live()``: make that version the one ``rb.start(km_id)`` uses
 
-Every step stops the script with a non-zero exit code when it fails, so nothing goes live unless
-the Raelog compiles and every test passes. Steps 2, 4 and 5 change the map: run it against a map
-you are allowed to publish. A map without tests is published untested (the script says so).
+Every step stops the script with a non-zero exit code when it fails, so this script publishes
+nothing unless the Raelog compiles and every test passes. Steps 2, 4 and 5 change the map: run it
+against a map you are allowed to publish. A map without tests is published untested (the script
+says so). On a host without ``/validate`` step 1 is skipped; step 2 compiles the file anyway.
+
+``create_version()`` saves whatever the draft holds at that moment. If someone else changes the
+draft (in Studio or another job) between steps 2 and 4, their untested change is what gets saved,
+so don't run this while others are editing the same map.
 
 !!! UNDOCUMENTED, UNSTABLE ENDPOINTS !!!
 ``/validate``, ``/maps/{kmID}/draft``, ``/maps/{kmID}/versions``, ``/maps/{kmID}/live`` and the
@@ -39,15 +44,19 @@ def main() -> None:
         raelog = fh.read()
 
     with Rainbird() as rb:  # reads RAINBIRD_API_KEY / RAINBIRD_API_URL
-        checked = rb.validate_raelog(raelog)
-        for note in [*checked.errors, *checked.warnings]:
-            print(f"validate: {note}")  # "line 12: ..." when the compiler gives a line
-        if not checked.valid:
-            raise SystemExit(1)
+        try:
+            checked = rb.validate_raelog(raelog)
+        except NotFoundError:
+            print("validate: this host has no /validate endpoint, skipped")
+        else:
+            for note in [*checked.errors, *checked.warnings]:
+                print(f"validate: {note}")  # "line 12: ..." when the compiler gives a line
+            if not checked.valid:
+                raise SystemExit(1)
 
         try:
             rb.update_draft(km_id, raelog)
-        except MapCompileError as exc:  # should not happen after a clean validate
+        except MapCompileError as exc:  # expected only when step 1 was skipped
             print(f"draft refused: {exc.result.errors}")
             raise SystemExit(1) from exc
         print(f"draft of {km_id} updated")

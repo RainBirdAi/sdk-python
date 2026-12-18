@@ -24,7 +24,15 @@ from rainbird_ai import (
 )
 from rainbird_ai._http import UNSET
 from rainbird_ai._ops import COMPILE_TIMEOUT
-from tests.conftest import API_KEY, KM_ID, RBLANG, VALIDATE_ERROR, VALIDATE_OK, FakeRainbird
+from tests.conftest import (
+    API_KEY,
+    BASE_URL,
+    KM_ID,
+    RBLANG,
+    VALIDATE_ERROR,
+    VALIDATE_OK,
+    FakeRainbird,
+)
 
 NEW_RAELOG = RBLANG.replace(
     '<concept name="Language"',
@@ -63,6 +71,19 @@ class TestUpdateDraft:
         assert err.result.errors[0].line == 1
         assert fake.drafts == {}
         assert client.get_map_source(KM_ID).raelog == RBLANG
+
+    def test_a_2xx_that_says_invalid_still_raises(
+        self, client: Rainbird, fake: FakeRainbird
+    ) -> None:
+        # The engine answers 400 for this; never report a 200 "valid": false as a saved draft.
+        fake.fail_next(200, VALIDATE_ERROR)
+        with pytest.raises(MapCompileError) as info:
+            client.update_draft(KM_ID, NEW_RAELOG)
+        err = info.value
+        assert err.status_code == 200
+        assert err.message == "Raelog does not compile: line 1: root element must be rbl:kb"
+        assert err.result.valid is False and err.result.raw == VALIDATE_ERROR
+        assert (err.method, err.url) == ("PUT", f"{BASE_URL}/maps/{KM_ID}/draft")
 
     def test_empty_raelog_is_refused_before_any_request(
         self, client: Rainbird, fake: FakeRainbird
@@ -142,6 +163,8 @@ class TestMapVersionModel:
             MapVersion.from_dict({"uuid": "x"})
         with pytest.raises(UnexpectedResponseError):
             MapVersion.from_dict({"version": True})
+        with pytest.raises(UnexpectedResponseError):  # only the API's own "version" key counts
+            MapVersion.from_dict({"number": 3, "uuid": "x"})
 
     def test_from_dict(self) -> None:
         version = MapVersion.from_dict({"version": 3, "uuid": "u"}, km_id="km")

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import types
 from typing import Any
 
 import anyio
@@ -77,8 +78,8 @@ class TestInjectBatches:
             1,
         ]
 
-    @pytest.mark.parametrize("bad", [0, -2])
-    def test_batch_size_below_one(self, bad: int) -> None:
+    @pytest.mark.parametrize("bad", [0, -2, 2.5, True, "3"])
+    def test_batch_size_must_be_an_int_of_one_or_more(self, bad: Any) -> None:
         with pytest.raises(RainbirdConfigurationError, match="batch_size"):
             _ops.inject_batches("s", [FACT], batch_size=bad)
 
@@ -109,6 +110,28 @@ class TestMetadataMustBePlainJson:
         session: Session = client.start(KM_ID)
         session.inject({**FACT, "metadata": {"source": "user", "tags": ["a"], "n": 1.5}})
         assert fake.last.json[0]["metadata"] == {"source": "user", "tags": ["a"], "n": 1.5}
+
+    def test_any_mapping_is_accepted(
+        self, client: rainbird_ai.Rainbird, fake: FakeRainbird
+    ) -> None:
+        session = client.start(KM_ID)
+        session.inject({**FACT, "metadata": types.MappingProxyType({"source": "user"})})
+        assert fake.last.json[0]["metadata"] == {"source": "user"}
+
+
+class TestDecideChecksFactSizeBeforeStarting:
+    BIG = ("Tom", "note", "x" * (MAX_INJECT_BYTES + 1))
+
+    def test_sync(self, client: rainbird_ai.Rainbird, fake: FakeRainbird) -> None:
+        with pytest.raises(InvalidFactError, match="fact 0 is"):
+            client.decide("speaks", km_id=KM_ID, subject="Tom", facts=[self.BIG])
+        assert fake.requests == []  # no session was started
+
+    @pytest.mark.anyio
+    async def test_async(self, aclient: AsyncRainbird, fake: FakeRainbird) -> None:
+        with pytest.raises(InvalidFactError, match="fact 0 is"):
+            await aclient.decide("speaks", km_id=KM_ID, subject="Tom", facts=[self.BIG])
+        assert fake.requests == []
 
 
 @pytest.mark.anyio
