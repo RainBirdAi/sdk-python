@@ -1,9 +1,11 @@
-# Rainbird Python SDK
+# rainbird-ai: the Python SDK for Rae
 
-`rainbird-ai` is the official Python client for the [Rainbird](https://rainbird.ai) decision
-intelligence REST API. Start a reasoning session against a knowledge map, inject the facts you
-already know, ask a question, answer whatever the engine needs to know, and get back a decision
-with a certainty score and a fact ID you can turn into a full evidence tree. Sync and async clients
+`rainbird-ai` is the official Python client for the REST API behind [Rae](https://raelog.ai),
+Rainbird's platform for decision models you can explain. A decision model is called a
+**knowledge map** in Studio and in the API (its ID is the `kmID`), and that is the name used
+below. Start a reasoning session against a knowledge map, inject the facts you already know, ask
+a question, answer whatever the engine needs to know, and get back a decision with a certainty
+score and a fact ID you can turn into a full evidence tree. Sync and async clients
 share one API; every response is a typed, frozen dataclass that keeps the original JSON on `.raw`.
 
 [![PyPI](https://img.shields.io/pypi/v/rainbird-ai.svg)](https://pypi.org/project/rainbird-ai/)
@@ -26,6 +28,9 @@ Requires Python 3.11 or newer. Runtime dependencies are [httpx](https://www.pyth
 [anyio](https://anyio.readthedocs.io/) (the async client sleeps through it between retries).
 
 ## Getting your API key and knowledge map ID
+
+New users sign up through Rae at [app.raelog.ai](https://app.raelog.ai/#signup), which creates the
+matching Rainbird Studio account; the API key below belongs to that account.
 
 1. Open your knowledge map in [Rainbird Studio](https://app.rainbird.ai) and go to **Publish**.
    The **API key** is shown there (it is also on your Account page). The same page has the
@@ -114,7 +119,7 @@ numeric option, and then the option's own value is what gets sent, since that is
 instance the engine knows. Pass `strict=False` to let the API be the judge. Calling `answer()` with
 no pending question raises `NoPendingQuestionError`.
 
-Option checking is not a spell-checker. `canAdd` defaults to true in RBLang, so unless the map
+Option checking is not a spell-checker. `canAdd` defaults to true in Raelog, so unless the map
 author writes `canAdd="false"` on the relationship, `can_add` is true, any value is sent, and the
 engine creates a new concept instance for it. Set `canAdd="false"` in the map when you want
 misspelt answers rejected client-side.
@@ -179,7 +184,7 @@ d.session_id      # the session it created
 d.fact_id         # fact ID of the best result, for evidence()/explain()
 d.results         # every ResultItem, not just the best
 d.evidence        # [Evidence] root node (evidence="root") or whole tree (evidence="tree"); [] by default
-d.evidence_url    # Studio link for fact_id (no request needed)
+d.evidence_url    # Evidence Tree link for fact_id (no request needed)
 d.question        # the Question when status is QUESTION, else None
 d.to_dict()       # flat JSON-serialisable dict of all of the above
 ```
@@ -218,8 +223,13 @@ response = session.inject([Fact("A", "r", "x"), {"subject": "B", "relationship":
 response.ok   # True when the API replied {"result": "OK"}
 ```
 
-Rainbird recommends at most 250 facts per request, so long lists are sent in batches of 250
-automatically (`batch_size=` overrides this) and the last batch's `InjectResponse` is returned.
+Rainbird accepts at most 100 KB per inject request (about 1,000 short facts), so long lists are
+split automatically into requests whose JSON body stays within that limit, sent one at a time and
+in order; `batch_size=` also caps the number of facts per request. The last request's
+`InjectResponse` is returned. Every fact is checked before the first request, so a fact that is
+malformed or too big for a request on its own (`rainbird_ai.MAX_INJECT_BYTES`) raises
+`InvalidFactError` and nothing is sent; if the server rejects a later request, the facts sent
+before it are already in the session. `metadata` must be plain JSON.
 Malformed facts are rejected before anything is sent: `InvalidFactError` for a missing or unknown
 key, a `metadata` that is not a dict, a certainty outside 0-100 or an empty list;
 `InvalidAnswerError` for an unsupported object value (`None`, a dict, a list, NaN or infinity).
@@ -245,12 +255,17 @@ tree = session.evidence_tree(fact_id, max_depth=2, evidence_key="...")  # breadt
 for node in session.iter_evidence_tree(fact_id):  # lazy variant, one request per node
     ...
 session.evidence_url(fact_id)
-# https://app.rainbird.ai/evidence?id=<factID>&api=https://api.rainbird.ai&sid=<sessionID>
+# https://evidence.raelog.ai/?id=<factID>&api=https://api.rainbird.ai&sid=<sessionID>
 ```
 
-The Studio host for `evidence_url()` is derived from `base_url` (`api.` becomes `app.`,
-`acme-api.rainbird.ai` becomes `acme.rainbird.ai`); override it with `studio_url=`. For sessions you
-did not start here use `rb.evidence(session_id, fact_id)` and `rb.evidence_url(session_id, fact_id)`.
+`evidence_url()` builds a link to the Evidence Tree v2 viewer (`rainbird_ai.EVIDENCE_VIEWER_URL`,
+`https://evidence.raelog.ai`) and sends no request. The viewer loads the evidence from the API host
+named in the link (your `base_url`), so the same viewer works for Community, Enterprise and private
+hosts; opening it needs the evidence key unless link sharing is on for the map. The values are
+URL-encoded. Pass `viewer_url=` to point at another copy of the viewer. The old `studio_url=`
+argument still builds the link to the Evidence Tree v1 viewer in Studio, which is being retired, and
+emits a `DeprecationWarning`. For sessions you did not start here use `rb.evidence(session_id,
+fact_id)` and `rb.evidence_url(session_id, fact_id)`.
 
 ## Analysis
 
@@ -338,13 +353,20 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+Running several sessions concurrently is fine (`asyncio.gather` over different sessions).
+Parallel injects into **one** session overwrite each other on the server, so concurrent
+`inject()` calls on the same `AsyncSession` wait for each other, and each sends its batches one
+at a time. The lock covers `inject()` only: a `query()` or `answer()` run alongside an inject
+can land between two of its batches, so await the inject first. Two `AsyncSession` objects for
+the same session id (for example from `resume()`) do not share that lock, so keep one per session.
+
 ## Configuration
 
 Explicit constructor arguments win over environment variables.
 
 | Argument (`Rainbird(...)` / `AsyncRainbird(...)`) | Environment variable       | Default                    | Purpose                                                          |
 | ------------------------------------------------- | -------------------------- | -------------------------- | ---------------------------------------------------------------- |
-| `api_key`                                         | `RAINBIRD_API_KEY`         | required                   | sent as `X-API-Key`                                              |
+| `api_key`                                         | `RAINBIRD_API_KEY`         | required                   | sent as `X-API-Key`; `STUDIO_API_KEY` is read when `RAINBIRD_API_KEY` is unset or blank (it is the name Rae's generated code samples use) |
 | `base_url`                                        | `RAINBIRD_API_URL`         | `https://api.rainbird.ai`  | an `Environment` member or any host string                       |
 | `evidence_key`                                    | `RAINBIRD_EVIDENCE_KEY`    | `None`                     | `x-evidence-key` for secured evidence                            |
 | `interaction_key`                                 | `RAINBIRD_INTERACTION_KEY` | `None`                     | `x-interaction-key` for secured interaction logs                 |
@@ -423,7 +445,7 @@ RainbirdError
 ├── NoPendingQuestionError          answer() with nothing to answer
 ├── InvalidAnswerError              answer does not fit the pending question
 ├── InvalidFactError                fact payload is malformed
-├── KnowledgeMapError               /maps accepted the request but rejected the RBLang
+├── KnowledgeMapError               /maps created the map, but its Raelog does not compile
 ├── NaturalLanguageError            /nl/* endpoint returned an error object
 ├── TestRunFailedError              a knowledge map test run ended with status "failed"
 ├── RainbirdTransportError
@@ -433,6 +455,7 @@ RainbirdError
 ├── UnexpectedResponseError         2xx body that is not JSON or not the documented shape
 └── RainbirdAPIError                non-2xx HTTP response
     ├── BadRequestError             400
+    │   └── MapCompileError         400 with a compiler report (update_draft, create_version)
     ├── AuthenticationError         401
     ├── PermissionDeniedError       403
     ├── NotFoundError               404
@@ -480,17 +503,24 @@ or `<`, and be at most 64 characters.
 
 ## Knowledge map management
 
-> None of the endpoints in this section are part of the public API documentation, and they may
-> change. They are supplied as-is; pin your SDK version if you depend on them.
+> Except for `get_map_source()` (`GET /analysis/file/{kmID}`, now in the OpenAPI specification),
+> the endpoints in this section are not part of the public API documentation and may change.
+> They are supplied as-is; pin your SDK version if you depend on them.
 
 ### Source and new maps
 
+Raelog is the new name for RBLang, the XML language a knowledge map is written in (files use the
+`.raelog` extension). The SDK's names follow it: `KnowledgeMapSource.raelog`,
+`create_map(name, raelog)` and `validate_raelog()`. The API itself still calls the source `rblang`,
+so that key stays in request bodies and in `.raw`. The old spellings (`source.rblang`,
+`create_map(..., rblang=...)`, `validate_rblang()`) keep working and emit a `DeprecationWarning`.
+
 ```python
 source = rb.get_map_source("KM_ID")     # GET /analysis/file/{kmID}
-source.rblang                           # the RBLang XML
-source.concepts, source.relationships   # summaries as returned by the API
+source.raelog                           # the Raelog XML
+source.concepts, source.relationships   # saved Studio data; may be empty for maps created by API
 
-rblang = """<?xml version="1.0" encoding="UTF-8"?>
+raelog = """<?xml version="1.0" encoding="UTF-8"?>
 <rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">
   <concept name="Person" type="string"/>
   <concept name="Language" type="string"/>
@@ -500,17 +530,20 @@ rblang = """<?xml version="1.0" encoding="UTF-8"?>
   <relinst type="speaks" subject="Tom" object="German" cf="100"/>
 </rbl:kb>"""
 
-created = rb.create_map("Languages", rblang, description="Who speaks what")   # POST /maps
+created = rb.create_map("Languages", raelog, description="Who speaks what")   # POST /maps
 created.km_id                                   # GUID to pass to rb.start()
 created.id                                      # Rainbird's numeric id
 created.description                             # optional; sent only when you pass it
 ```
 
-When Rainbird rejects the RBLang it still answers HTTP 200 with an `error` key; the SDK turns that
-into `KnowledgeMapError` (`.errors`, `.body`). Only a truthy `err`, `errors` or `error` value
-counts as a failure (`{"error": false}`, `null`, `""`, `0`, `[]` and `{}` are success); an
-informational `message` alongside `kmID` on a success body does not. A map name Rainbird does not
-accept (for example one containing `:`) is rejected with HTTP 400 `NAME_ERROR` (`BadRequestError`).
+When the Raelog does not compile, Rainbird still creates and keeps the map: it answers HTTP 201
+with the map's `kmID` and `id` plus an `error` key. The SDK turns that into `KnowledgeMapError`
+(`.errors`, `.body`; the kept map's ids are in `.body`), so fix the Raelog of that map or delete it
+in Studio. Only a truthy `err`, `errors` or `error` value counts as a failure (`{"error": false}`,
+`null`, `""`, `0`, `[]` and `{}` are success); an informational `message` alongside `kmID` on a
+success body does not. A map name Rainbird does not accept (for example one containing `:`) is
+rejected with HTTP 400 `NAME_ERROR`, and a description containing `,` or `;` with HTTP 400
+`DESCRIPTION_ERROR` (both `BadRequestError`, and no map is created).
 
 ### Test suites and test runs
 
@@ -585,31 +618,75 @@ versions keep their own readme, so the new one reaches users with the next publi
 server rejects a readme over 100,000 characters, or one that starts with `<` (Studio would open it
 as HTML), with `BadRequestError`. There is no API to replace or delete a readme.
 
-### Validating RBLang
+### Validating Raelog
 
-> `POST /validate` is newer than the other endpoints here and was not yet deployed on any Rainbird
-> host on 27 October 2026; until it is, `validate_rblang()` raises `NotFoundError` (404).
+> `POST /validate` shipped after the other endpoints here; Community and Enterprise serve it
+> (checked on engine 4.124.0 in November 2026). An older self-hosted engine answers 404, which
+> `validate_raelog()` raises as `NotFoundError`.
 
 ```python
-result = rb.validate_rblang(rblang)     # POST /validate -> ValidationResult; nothing is stored
+result = rb.validate_raelog(raelog)     # POST /validate -> ValidationResult; nothing is stored
 if not result.valid:
     for error in result.errors:         # at most one: compilation stops at the first error
         print(error.line, error.message)        # line is None when the compiler gives none
-for warning in result.warnings:         # reported only for valid RBLang
+for warning in result.warnings:         # reported only for valid Raelog
     print(warning)                      # "line 12: ..."
 ```
 
-Invalid RBLang is a normal result (HTTP 200), not an exception. The server allows up to 5 minutes
-for very large maps, so you may need `Rainbird(timeout=...)` above the default 30 seconds. A body
-over the size limit (1 MB for tests and readmes, 10 MB for `/validate`) raises
-`RequestTooLargeError` (413).
+Invalid Raelog is a normal result (HTTP 200), not an exception. The server allows up to 5 minutes
+for very large maps, so the SDK's own client waits up to 320 seconds for this call (an explicit
+`Rainbird(timeout=...)` or your own `http_client` still decides). A body over the size limit (1 MB
+for tests and readmes, 10 MB for `/validate`) raises `RequestTooLargeError` (413).
+
+### Drafts, versions and the live version
+
+A knowledge map has one editable **draft** and numbered **versions** saved from it; one version is
+**live**, and `rb.start(km_id)` runs on it (on the draft when none is live). These calls let a CI
+job publish a map without Studio:
+
+```python
+from rainbird_ai import MapCompileError
+
+try:
+    report = rb.update_draft(km_id, raelog)     # PUT /maps/{kmID}/draft; saved only if it compiles
+except MapCompileError as exc:                  # a BadRequestError; the draft is unchanged
+    for error in exc.result.errors:             # the same report validate_raelog() returns
+        print(error.line, error.message)
+    raise
+for warning in report.warnings:
+    print(warning)
+
+run = rb.run_tests(km_id)                       # the tests run on the draft
+if run.all_passed:
+    saved = rb.create_version(km_id, "Release 12")   # POST /maps/{kmID}/versions -> MapVersion
+    saved.version, saved.km_version_id               # 3, "<the version's own id>"
+    rb.set_live(km_id, saved.version)                # PUT /maps/{kmID}/live
+
+rb.get_map_source(km_id, version="auto")        # the live version, else the draft
+rb.get_map_source(km_id, version=2)             # a numbered version (404 if there is none)
+```
+
+- `update_draft()` returns the compiler report (`valid` is `True`; check `warnings`). Compiling can
+  take minutes on a very large map, so the SDK's own client waits up to 320 seconds for the reply
+  (also for `create_version()` and `validate_raelog()`), unless you set `timeout=`.
+- `create_version()` copies the draft's tests onto the new version; `message` (the version's
+  description) is at most 2,000 characters, checked before sending. A draft that does not compile
+  raises `MapCompileError` and saves nothing. The new version is not live until `set_live()`.
+- `set_live()` takes a saved version number (1 or more; the draft cannot go live, checked before
+  sending). Repeating it for the live version succeeds again; an unknown number raises
+  `NotFoundError` (`Can't find Version`).
+- Pass the map's own ID: a saved version's ID (`km_version_id`) in its place is a `NotFoundError`.
+- `create_map()` keeps a map whose Raelog does not compile; `KnowledgeMapError.km_id` names it, so
+  you can fix it with `update_draft(exc.km_id, fixed)`.
 
 ## Command line
 
 Installing the package adds a `rainbird` command. It reads the same environment variables as the
 client, and the global options `--api-key`, `--base-url`, `--engine`, `--evidence-key`,
 `--interaction-key`, `--timeout` and `--json` (print the raw API JSON) may be given before or after
-the subcommand (`rainbird --json version` and `rainbird version --json` are equivalent).
+the subcommand (`rainbird --json version` and `rainbird version --json` are equivalent). Without
+`--timeout` the SDK's defaults apply: 30 seconds, and up to 320 seconds for the map commands that
+compile Raelog (`map validate`, `map update-draft`, `map save-version`).
 
 ```bash
 export RAINBIRD_API_KEY=... RAINBIRD_KM_ID=...
@@ -621,12 +698,16 @@ rainbird query -r speaks -s Tom --fact Tom "lives in" Germany --answers German -
 rainbird query -r speaks -s Tom --answers "?" "theft,water damage" German@80 --no-input
 rainbird decide -r speaks -s Tom --fact Tom "lives in" Germany --evidence root --json   # one-shot Decision
 rainbird inject --session SID --fact Tom "lives in" Germany --fact Ana "lives in" France 80
-rainbird evidence --session SID --fact-id WA:RF:... --tree --url   # nested tree + Studio link
+rainbird evidence --session SID --fact-id WA:RF:... --tree --url   # nested tree + evidence link
 rainbird interact "Tom lives in Germany. What does Tom speak?"
 rainbird interactions --session SID --format csv
-rainbird map get KM_ID --out map.rbl                          # undocumented endpoint
-rainbird map create --name "My map" --file map.rbl --description "Claims triage"   # --description is optional
-rainbird map validate --file map.rbl                          # exit 4 if the RBLang is invalid
+rainbird map get KM_ID --out map.raelog                       # GET /analysis/file/{kmID}
+rainbird map create --name "My map" --file map.raelog --description "Claims triage"   # --description is optional
+rainbird map validate --file map.raelog                       # exit 4 if the Raelog is invalid
+rainbird map update-draft KM_ID --file map.raelog             # save the draft; exit 4 if invalid
+rainbird map save-version KM_ID --message "Release 12"        # draft -> next numbered version
+rainbird map set-live KM_ID 3                                 # make version 3 the live one
+rainbird map get KM_ID --version auto                         # live version (else the draft)
 rainbird map add-readme KM_ID --file README.md
 rainbird map get-tests KM_ID --out tests.json                 # list the suite, or save it as JSON
 rainbird map create-tests KM_ID --file tests.json             # a JSON list, or get-tests --json output
@@ -672,7 +753,8 @@ non-interactive stdin or Ctrl-D): the question is printed to stdout (with `--jso
 response plus `"session_id"`) and `rainbird: session SID is waiting for an answer; resume with
 --session SID` to stderr; `3` is also used when a test run has not finished (`map test-run`, or
 `map run-tests` after `--max-wait`); `4` a check failed: `map run-tests` or `map test-run` found
-failing tests, or `map validate` found an error in the RBLang; `130` interrupted.
+failing tests, or `map validate`, `map update-draft` or `map save-version` found an error in the
+Raelog; `130` interrupted.
 
 ## Testing your own code
 

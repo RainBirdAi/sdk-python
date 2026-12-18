@@ -22,19 +22,27 @@ from typing import Any, Literal, overload
 import httpx
 
 from . import _ops
-from ._answers import SKIP, build_answers, build_skip, normalize_answers, normalize_facts
+from ._answers import (
+    SKIP,
+    build_answers,
+    build_skip,
+    normalize_answers,
+    normalize_facts,
+)
+from ._compat import renamed_argument, warn_renamed
 from ._http import (
     ENV_KM_ID,
     UNSET,
+    AsyncLock,
     AsyncTransport,
     ClientConfig,
     Request,
     RetryPolicy,
     Unset,
+    async_lock,
     async_sleep,
 )
 from .client import (
-    MAX_INJECT_BATCH,
     _check_evidence_mode,
     _check_polling,
     _final_run,
@@ -52,6 +60,7 @@ from .models import (
     InteractResponse,
     KnowledgeMapSource,
     KnowledgeMapVersion,
+    MapVersion,
     QueryResponse,
     Question,
     QuestionResponse,
@@ -64,6 +73,7 @@ from .models import (
     TestSuite,
     TestSuiteCreated,
     ValidationResult,
+    _evidence_link,
     studio_url_for,
 )
 
@@ -190,6 +200,8 @@ class AsyncRainbird:
         # Validate the query and the facts before starting a session that would be left unused.
         query = _ops.query_body(relationship, subject=subject, object=object)
         payload = normalize_facts(facts) if facts else None
+        if payload:
+            _ops.encode_inject_facts(payload)
         session = await self.start(
             km_id, use_draft=use_draft, version=version, context_id=context_id
         )
@@ -244,23 +256,43 @@ class AsyncRainbird:
         result: Evidence = await self._send(_ops.evidence(fact_id, session_id, key))
         return result
 
-    def evidence_url(self, session_id: str, fact_id: str, *, studio_url: str | None = None) -> str:
-        """Link to the Evidence Tree UI in Rainbird Studio for a fact."""
-        studio = (studio_url or self.studio_url).rstrip("/")
-        return f"{studio}/evidence?id={fact_id}&api={self.config.base_url}&sid={session_id}"
+    def evidence_url(
+        self,
+        session_id: str,
+        fact_id: str,
+        *,
+        viewer_url: str | None = None,
+        studio_url: str | None = None,
+    ) -> str:
+        """Same as :meth:`rainbird_ai.Rainbird.evidence_url` (no request is made)."""
+        return _evidence_link(
+            self.config.base_url,
+            session_id,
+            fact_id,
+            viewer_url=viewer_url,
+            studio_url=studio_url,
+        )
 
-    # -- knowledge maps (undocumented endpoints) ---------------------------------------
+    # -- knowledge maps (get_map_source is in the OpenAPI spec, create_map is not) --------
 
-    async def get_map_source(self, km_id: str) -> KnowledgeMapSource:
-        """RBLang source via ``GET /analysis/file/{kmID}`` (undocumented endpoint)."""
-        result: KnowledgeMapSource = await self._send(_ops.map_source(km_id))
+    async def get_map_source(
+        self, km_id: str, *, version: int | str | None = None
+    ) -> KnowledgeMapSource:
+        """Async version of :meth:`rainbird_ai.Rainbird.get_map_source`."""
+        result: KnowledgeMapSource = await self._send(_ops.map_source(km_id, version))
         return result
 
     async def create_map(
-        self, name: str, rblang: str, description: str | None = None
+        self,
+        name: str,
+        raelog: str | None = None,
+        description: str | None = None,
+        *,
+        rblang: str | None = None,
     ) -> CreateMapResult:
         """Async version of :meth:`rainbird_ai.Rainbird.create_map` (undocumented endpoint)."""
-        result: CreateMapResult = await self._send(_ops.create_map(name, rblang, description))
+        source = renamed_argument(raelog, rblang, new="raelog", old="rblang")
+        result: CreateMapResult = await self._send(_ops.create_map(name, source or "", description))
         return result
 
     # -- knowledge map tests, readme and validation (undocumented endpoints) -----------
@@ -312,9 +344,31 @@ class AsyncRainbird:
         result: ReadmeAdded = await self._send(_ops.add_readme(km_id, readme))
         return result
 
+    async def validate_raelog(self, raelog: str) -> ValidationResult:
+        """Async version of :meth:`rainbird_ai.Rainbird.validate_raelog` (undocumented endpoint)."""
+        result: ValidationResult = await self._send(_ops.validate_raelog(raelog))
+        return result
+
     async def validate_rblang(self, rblang: str) -> ValidationResult:
-        """Async version of :meth:`rainbird_ai.Rainbird.validate_rblang` (undocumented endpoint)."""
-        result: ValidationResult = await self._send(_ops.validate_rblang(rblang))
+        """Deprecated alias of :meth:`validate_raelog`; emits a :class:`DeprecationWarning`."""
+        warn_renamed("AsyncRainbird.validate_rblang()", "AsyncRainbird.validate_raelog()")
+        return await self.validate_raelog(rblang)
+
+    # -- map drafts, versions and the live version (undocumented endpoints) -------------
+
+    async def update_draft(self, km_id: str, raelog: str) -> ValidationResult:
+        """Async version of :meth:`rainbird_ai.Rainbird.update_draft` (undocumented endpoint)."""
+        result: ValidationResult = await self._send(_ops.update_draft(km_id, raelog))
+        return result
+
+    async def create_version(self, km_id: str, message: str | None = None) -> MapVersion:
+        """Async version of :meth:`rainbird_ai.Rainbird.create_version` (undocumented endpoint)."""
+        result: MapVersion = await self._send(_ops.create_version(km_id, message))
+        return result
+
+    async def set_live(self, km_id: str, version: int) -> MapVersion:
+        """Async version of :meth:`rainbird_ai.Rainbird.set_live` (undocumented endpoint)."""
+        result: MapVersion = await self._send(_ops.set_live(km_id, version))
         return result
 
 
@@ -338,6 +392,7 @@ class AsyncSession:
         self.context_id = context_id
         self.start_response = start_response
         self.last_response: QueryResponse | None = None
+        self._inject_lock: AsyncLock | None = None
 
     def __repr__(self) -> str:
         return f"AsyncSession(id={self.id!r}, km_id={self.km_id!r})"
@@ -376,18 +431,22 @@ class AsyncSession:
         self,
         facts: Any,
         *,
-        batch_size: int = MAX_INJECT_BATCH,
+        batch_size: int | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> InjectResponse:
-        """Async version of :meth:`rainbird_ai.Session.inject`."""
-        payload = normalize_facts(facts)
-        if batch_size < 1:
-            raise RainbirdConfigurationError("batch_size must be at least 1")
+        """Async version of :meth:`rainbird_ai.Session.inject`: the same 100 KB batches, sent one
+        at a time and in order. Concurrent ``inject()`` calls on the same ``AsyncSession`` (for
+        example under ``asyncio.gather``) wait for each other instead of interleaving, because
+        parallel injects into one session overwrite each other. The lock covers ``inject()``
+        only: a ``query()``/``answer()`` run alongside it can still land between two batches,
+        so await the inject before querying."""
+        requests = _ops.inject_batches(self.id, normalize_facts(facts), batch_size=batch_size)
+        if self._inject_lock is None:  # created on first use, inside the event loop
+            self._inject_lock = async_lock()
         response: InjectResponse | None = None
-        for start in range(0, len(payload), batch_size):
-            response = await self._send(
-                _ops.inject(self.id, payload[start : start + batch_size]), headers
-            )
+        async with self._inject_lock:
+            for request in requests:
+                response = await self._send(request, headers)
         assert response is not None
         return response
 
@@ -541,9 +600,21 @@ class AsyncSession:
                 (child, depth + 1) for child in node.child_fact_ids if child not in seen
             )
 
-    def evidence_url(self, fact_id: str, *, studio_url: str | None = None) -> str:
-        """Link to the Evidence Tree UI in Rainbird Studio for ``fact_id``."""
-        return self.client.evidence_url(self.id, fact_id, studio_url=studio_url)
+    def evidence_url(
+        self, fact_id: str, *, viewer_url: str | None = None, studio_url: str | None = None
+    ) -> str:
+        """Evidence Tree link for ``fact_id`` in this session (no request is made).
+
+        See :meth:`rainbird_ai.Rainbird.evidence_url`; the deprecated ``studio_url`` builds the
+        retiring v1 link and emits a :class:`DeprecationWarning`.
+        """
+        return _evidence_link(
+            self.client.config.base_url,
+            self.id,
+            fact_id,
+            viewer_url=viewer_url,
+            studio_url=studio_url,
+        )
 
     @overload
     async def interactions(

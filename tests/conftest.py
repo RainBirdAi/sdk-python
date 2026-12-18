@@ -495,6 +495,9 @@ class FakeRainbird:
     test_runs: dict[str, str] = field(default_factory=dict)  # runID -> kmID
     run_bodies: deque[Any] = field(default_factory=deque)  # scripted GET /runs/{runID} bodies
     readmes: dict[str, str] = field(default_factory=dict)  # kmID -> draft readme
+    drafts: dict[str, str] = field(default_factory=dict)  # kmID -> draft Raelog after update
+    map_versions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # kmID -> saved
+    live_versions: dict[str, int] = field(default_factory=dict)  # kmID -> live version number
 
     def __post_init__(self) -> None:
         self.evidence = {EVIDENCE_ROOT["factID"]: EVIDENCE_ROOT, **EVIDENCE_LEAVES}
@@ -572,7 +575,11 @@ class FakeRainbird:
             )
 
         if (
-            (parts[0] == "maps" and len(parts) == 3 and parts[2] in {"tests", "runs", "readme"})
+            (
+                parts[0] == "maps"
+                and len(parts) == 3
+                and parts[2] in {"tests", "runs", "readme", "draft", "versions", "live"}
+            )
             or (parts[0] == "runs" and len(parts) == 2)
             or parts == ["validate"]
         ):
@@ -620,10 +627,16 @@ class FakeRainbird:
 
         if parts[0] == "maps":
             if "<rbl:kb" not in (body or {}).get("rblang", ""):
+                # engine-router keeps a map whose Raelog does not compile and names it
+                kept = {
+                    k: v for k, v in (self.map_create_body or {}).items() if k in {"kmID", "id"}
+                }
                 return httpx.Response(
-                    200, json={"error": "RBLang parse error: missing rbl:kb root"}, request=request
+                    201,
+                    json={**kept, "error": "RBLang parse error: missing rbl:kb root"},
+                    request=request,
                 )
-            return httpx.Response(200, json=self.map_create_body, request=request)
+            return httpx.Response(201, json=self.map_create_body, request=request)
 
         # session endpoints: /{sid}/inject|query|response|undo
         if len(parts) == 2:
@@ -695,11 +708,35 @@ class FakeRainbird:
                 return httpx.Response(200, json=facts, request=request)
             return httpx.Response(200, json=SESSION_VERSION, request=request)
         if kind == "file":
-            if parts[2] not in self._known_maps():
+            km_id = parts[2]
+            if km_id not in self._known_maps():
                 return httpx.Response(
                     404, json={"err": ["Knowledge map not found"]}, request=request
                 )
-            return httpx.Response(200, json=self.map_source_body, request=request)
+            version = rec.params.get("version", "draft")
+            if version == "auto":
+                version = str(self.live_versions.get(km_id, 0))
+            if version == "draft":
+                version = "0"
+            if not version.isdigit():
+                return httpx.Response(
+                    400, json={"error": f"error parsing verion number: {version}"}, request=request
+                )
+            number = int(version)
+            if number == 0:
+                draft = self.drafts.get(km_id)
+                out = (
+                    self.map_source_body
+                    if draft is None
+                    else {**self.map_source_body, "rblang": draft}
+                )
+                return httpx.Response(200, json=out, request=request)
+            saved = self.map_versions.get(km_id, [])
+            if number > len(saved):
+                return httpx.Response(404, json={"error": "Can't find Version"}, request=request)
+            return httpx.Response(
+                200, json={"rblang": saved[number - 1]["rblang"]}, request=request
+            )
         return httpx.Response(404, json={"err": ["Unknown analysis route"]}, request=request)
 
     def _known_maps(self) -> set[str]:
@@ -764,6 +801,34 @@ class FakeRainbird:
                 return error(409, "tests already exist for this map; nothing was changed")
             self.test_suites[km_id] = tests
             return reply(201, {"kmID": km_id, "testCount": len(tests)})
+        if action == "draft" and method == "PUT":
+            rblang = body.get("rblang")
+            if rblang is None:
+                return error(400, "rblang is required")
+            if "<rbl:kb" not in rblang:
+                return reply(400, VALIDATE_ERROR)  # the draft is unchanged
+            self.drafts[km_id] = rblang
+            return reply(200, VALIDATE_OK)
+        if action == "versions" and method == "POST":
+            message = body.get("message", "")
+            if len(message) > 2000:
+                return error(400, "message is longer than 2000 characters")
+            saved = self.map_versions.setdefault(km_id, [])
+            draft = self.drafts.get(km_id, (self.map_source_body or {}).get("rblang", ""))
+            saved.append({"uuid": str(uuid.uuid4()), "message": message, "rblang": draft})
+            return reply(201, {"version": len(saved), "uuid": saved[-1]["uuid"]})
+        if action == "live" and method == "PUT":
+            number = body.get("version")
+            if not isinstance(number, int) or number < 1:
+                return error(
+                    400,
+                    "version must be a saved version's number, 1 or more; the draft can't go live",
+                )
+            saved = self.map_versions.get(km_id, [])
+            if number > len(saved):
+                return error(404, "Can't find Version")
+            self.live_versions[km_id] = number
+            return reply(200, {"version": number, "uuid": saved[number - 1]["uuid"]})
         if action == "readme" and method == "POST":
             readme = body.get("readme")
             if not isinstance(readme, str) or not readme.strip():
@@ -813,5 +878,6 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "RAINBIRD_EVIDENCE_KEY",
         "RAINBIRD_INTERACTION_KEY",
         "RAINBIRD_ENGINE",
+        "STUDIO_API_KEY",
     ):
         monkeypatch.delenv(var, raising=False)

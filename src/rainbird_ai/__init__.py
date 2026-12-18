@@ -1,4 +1,6 @@
-"""Rainbird Python SDK.
+"""rainbird-ai: the Python SDK for Rae, Rainbird's decision-model platform.
+
+It calls the Rainbird REST API; a decision model is a "knowledge map" there (``kmID``).
 
 Quick start::
 
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 from ._answers import SKIP, build_answers, build_skip
 from ._http import DEFAULT_BASE_URL, ENGINE_BETA, ENGINE_CORE, NO_RETRY, UNSET, RetryPolicy
+from ._ops import MAX_INJECT_BYTES
 from ._version import __version__
 from .aio import AsyncAnswerer, AsyncRainbird, AsyncSession, async_engine_version
 from .client import Answerer, Rainbird, Session, engine_version
@@ -30,6 +33,7 @@ from .errors import (
     InvalidAnswerError,
     InvalidFactError,
     KnowledgeMapError,
+    MapCompileError,
     NaturalLanguageError,
     NoPendingQuestionError,
     NotFoundError,
@@ -48,6 +52,7 @@ from .errors import (
     UnexpectedResponseError,
 )
 from .models import (
+    EVIDENCE_VIEWER_URL,
     Answer,
     Concept,
     Condition,
@@ -66,6 +71,7 @@ from .models import (
     InteractResponse,
     KnowledgeMapSource,
     KnowledgeMapVersion,
+    MapVersion,
     NLError,
     NLMetadata,
     QueryResponse,
@@ -98,6 +104,8 @@ __all__ = [
     "DEFAULT_BASE_URL",
     "ENGINE_BETA",
     "ENGINE_CORE",
+    "EVIDENCE_VIEWER_URL",
+    "MAX_INJECT_BYTES",
     "NO_RETRY",
     "SKIP",
     "UNSET",
@@ -129,6 +137,8 @@ __all__ = [
     "KnowledgeMapError",
     "KnowledgeMapSource",
     "KnowledgeMapVersion",
+    "MapCompileError",
+    "MapVersion",
     "NLError",
     "NLMetadata",
     "NaturalLanguageError",

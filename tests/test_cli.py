@@ -25,6 +25,7 @@ import httpx
 import pytest
 
 from rainbird_ai import Rainbird, cli
+from rainbird_ai._http import UNSET
 from rainbird_ai._version import __version__
 from rainbird_ai.client import engine_version as real_engine_version
 
@@ -111,8 +112,8 @@ def run(
 
     def factory(api_key: str | None = None, **kwargs: Any) -> Rainbird:
         # Same call the real ``_client`` makes, plus the fake transport. The test key is
-        # used unless the test passes --api-key or sets RAINBIRD_API_KEY explicitly.
-        if api_key is None and "RAINBIRD_API_KEY" not in os.environ:
+        # used unless the test passes --api-key or sets RAINBIRD_API_KEY / STUDIO_API_KEY.
+        if api_key is None and not {"RAINBIRD_API_KEY", "STUDIO_API_KEY"} & set(os.environ):
             api_key = API_KEY
         if kwargs.get("base_url") is None:
             kwargs["base_url"] = BASE_URL
@@ -184,6 +185,9 @@ class TestParser:
             "map get",
             "map create",
             "map validate",
+            "map update-draft",
+            "map save-version",
+            "map set-live",
             "map add-readme",
             "map get-tests",
             "map create-tests",
@@ -200,7 +204,7 @@ class TestParser:
         assert args.json is False
         assert args.api_key is None
         assert args.base_url is None
-        assert args.timeout == 30.0
+        assert args.timeout is None  # not given: the SDK keeps its per-endpoint defaults
         assert args.func is cli.cmd_version
 
     def test_query_option_defaults(self) -> None:
@@ -348,8 +352,30 @@ class TestGlobalOptionPlacement:
         assert args.engine is None
         assert args.evidence_key is None
         assert args.interaction_key is None
-        assert args.timeout == 30.0
+        assert args.timeout is None
         assert args.json is False
+
+    def test_omitted_timeout_reaches_the_client_as_unset(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: list[object] = []
+
+        class Stop(Exception):
+            pass
+
+        def fake_client(*_args: object, timeout: object = None, **_kwargs: object) -> Rainbird:
+            seen.append(timeout)
+            raise Stop
+
+        monkeypatch.setattr(cli, "Rainbird", fake_client)
+        for argv in (
+            ["map", "save-version", "KM"],
+            ["--timeout", "5", "map", "save-version", "KM"],
+        ):
+            with pytest.raises(Stop):
+                cli.main(argv)
+        assert seen[0] is UNSET  # so map calls that compile keep their 320 s read timeout
+        assert seen[1] == 5.0
 
     def test_value_after_subcommand_overrides_value_before_it(self) -> None:
         args = cli.build_parser().parse_args(
@@ -417,7 +443,7 @@ class TestGlobalOptionPlacement:
         )
         assert result.code == 0, result.err
         assert result.out.splitlines()[-1] == (
-            f"https://enterprise.rainbird.ai/evidence?id={ROOT_FACT_ID}"
+            f"https://evidence.raelog.ai/?id={ROOT_FACT_ID}"
             f"&api=https://enterprise-api.rainbird.ai&sid={SID}"
         )
 
@@ -474,6 +500,13 @@ class TestVersion:
         self, run: Runner, fake: FakeRainbird, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("RAINBIRD_API_KEY", API_KEY)
+        assert run("version").code == 0
+        assert fake.last.headers["x-api-key"] == API_KEY
+
+    def test_uses_studio_api_key_from_environment(
+        self, run: Runner, fake: FakeRainbird, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("STUDIO_API_KEY", API_KEY)
         assert run("version").code == 0
         assert fake.last.headers["x-api-key"] == API_KEY
 
@@ -1271,11 +1304,12 @@ class TestInject:
         assert "missing.json" in result.err
         assert fake.requests == []
 
-    def test_large_file_is_sent_in_batches_of_250(
+    def test_large_file_is_sent_in_batches_of_at_most_100_kb(
         self, run: Runner, fake: FakeRainbird, tmp_path: Path
     ) -> None:
         seed_session(fake)
-        facts = [{"subject": f"P{i}", "relationship": "likes", "object": "tea"} for i in range(300)]
+        tea = "tea " * 100
+        facts = [{"subject": f"P{i}", "relationship": "likes", "object": tea} for i in range(300)]
         path = tmp_path / "many.json"
         path.write_text(json.dumps(facts), encoding="utf-8")
 
@@ -1284,7 +1318,8 @@ class TestInject:
         assert result.code == 0, result.err
         assert result.out == "injected 300 fact(s): OK\n"
         batches = fake.calls("/inject")
-        assert [len(b.json) for b in batches] == [250, 50]
+        assert len(batches) == 2  # about 135 KB of facts
+        assert sum(len(b.json) for b in batches) == 300
         assert len(fake.sessions[SID]["facts"]) == 300
 
     def test_invalid_fact_in_file_is_a_usage_error(
@@ -1297,6 +1332,17 @@ class TestInject:
         assert result.code == 2  # validated locally, before any request
         assert result.err.startswith("rainbird: invalid fact: ")
         assert "missing required field(s): relationship" in result.err
+        assert fake.requests == []
+
+    def test_oversized_fact_is_a_usage_error_before_any_request(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "big.json"
+        big = {"subject": "Tom", "relationship": "note", "object": "x" * 200_000}
+        path.write_text(json.dumps([big]), encoding="utf-8")
+        result = run("query", "-r", "speaks", "-s", "Tom", "--km-id", KM_ID, "--file", str(path))
+        assert result.code == 2  # refused locally, before the session is started
+        assert result.err.startswith("rainbird: invalid fact: fact 0 is ")
         assert fake.requests == []
 
     def test_malformed_json_file_is_a_usage_error(
@@ -1587,11 +1633,11 @@ class TestEvidence:
         assert "  - Tom lives in Germany (certainty 100, impact 37.5)" in lines
         assert "  - Germany national language German (certainty 100, impact 37.5)" in lines
 
-    def test_url_flag_prints_studio_link(self, run: Runner) -> None:
+    def test_url_flag_prints_evidence_link(self, run: Runner) -> None:
         result = run("evidence", "--session", SID, "--fact-id", ROOT_FACT_ID, "--url")
         assert result.code == 0
         assert result.out.splitlines()[-1] == (
-            f"https://fake.rainbird.ai/evidence?id={ROOT_FACT_ID}&api={BASE_URL}&sid={SID}"
+            f"https://evidence.raelog.ai/?id={ROOT_FACT_ID}&api={BASE_URL}&sid={SID}"
         )
 
     def test_url_follows_base_url(self, run: Runner) -> None:
@@ -1607,7 +1653,7 @@ class TestEvidence:
         )
         assert result.code == 0
         assert result.out.splitlines()[-1] == (
-            f"https://enterprise.rainbird.ai/evidence?id={ROOT_FACT_ID}"
+            f"https://evidence.raelog.ai/?id={ROOT_FACT_ID}"
             f"&api=https://enterprise-api.rainbird.ai&sid={SID}"
         )
 
@@ -1629,7 +1675,7 @@ class TestEvidence:
         assert result.code == 0
         body, link = result.out.rstrip("\n").rsplit("\n", 1)
         assert json.loads(body) == EVIDENCE_ROOT
-        assert link.startswith("https://fake.rainbird.ai/evidence?id=")
+        assert link.startswith("https://evidence.raelog.ai/?id=")
 
     def test_evidence_key_header(self, run: Runner, fake: FakeRainbird) -> None:
         fake.require_evidence_key = "ev-secret"
@@ -1914,7 +1960,7 @@ class TestMapGet:
         result = run("map", "get", KM_ID, "--out", str(target))
         assert result.code == 0, result.err
         assert target.read_text(encoding="utf-8") == RBLANG
-        assert result.out == f"wrote {len(RBLANG)} chars of RBLang to {target}\n"
+        assert result.out == f"wrote {len(RBLANG)} chars of Raelog to {target}\n"
 
     def test_json_output(self, run: Runner) -> None:
         result = run("--json", "map", "get", KM_ID)
@@ -1996,23 +2042,38 @@ class TestMapCreate:
         assert result.code == 0
         assert result.json == fake.map_create_body
 
-    def test_rblang_rejected_with_http_200_exits_1(
+    def test_raelog_error_exits_1_and_names_the_kept_map(
         self, run: Runner, fake: FakeRainbird, tmp_path: Path
     ) -> None:
-        path = tmp_path / "bad.rbl"
+        path = tmp_path / "bad.raelog"
         path.write_text("<kb>not rblang</kb>", encoding="utf-8")
         result = run("map", "create", "--name", "Bad", "--file", str(path))
         assert result.code == 1
         assert result.out == ""
-        assert result.err == "rainbird: RBLang parse error: missing rbl:kb root\n"
+        km = "99999999-8888-7777-6666-555555555555"
+        assert result.err == (
+            f"rainbird: the map was created anyway as {km}; fix its Raelog with "
+            f"rainbird map update-draft {km} --file FILE\n"
+            "rainbird: RBLang parse error: missing rbl:kb root\n"
+        )
         assert fake.last.path == "/maps"
+
+    def test_raelog_error_without_ids_has_no_hint(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path
+    ) -> None:
+        fake.map_create_body = {}
+        path = tmp_path / "bad.raelog"
+        path.write_text("<kb/>", encoding="utf-8")
+        result = run("map", "create", "--name", "Bad", "--file", str(path))
+        assert result.code == 1
+        assert result.err == "rainbird: RBLang parse error: missing rbl:kb root\n"
 
     def test_empty_file_exits_1(self, run: Runner, fake: FakeRainbird, tmp_path: Path) -> None:
         path = tmp_path / "empty.rbl"
         path.write_text("", encoding="utf-8")
         result = run("map", "create", "--name", "Empty", "--file", str(path))
         assert result.code == 1
-        assert "rblang must not be empty" in result.err
+        assert "raelog must not be empty" in result.err
         assert fake.requests == []
 
     def test_missing_file_exits_1(self, run: Runner, fake: FakeRainbird, tmp_path: Path) -> None:
@@ -2025,6 +2086,131 @@ class TestMapCreate:
         result = run("map", "create", "--file", str(tmp_path / "map.rbl"))
         assert result.code == 2
         assert "--name" in result.err
+
+
+class TestMapLifecycle:
+    """``map update-draft``, ``map save-version``, ``map set-live`` and ``map get --version``."""
+
+    def test_update_draft_saves_and_prints_warnings(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "map.raelog"
+        path.write_text(RBLANG, encoding="utf-8")
+        result = run("map", "update-draft", KM_ID, "--file", str(path))
+        assert result.code == 0, result.err
+        assert result.out == (
+            f"saved the draft of {KM_ID}\n"
+            "  warning  line 4: concept 'Language' has no instances\n"
+            "  warning  map has no rules\n"
+        )
+        assert (fake.last.method, fake.last.path) == ("PUT", f"/maps/{KM_ID}/draft")
+        assert fake.drafts[KM_ID] == RBLANG
+
+    def test_update_draft_that_does_not_compile_exits_4(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "bad.raelog"
+        path.write_text("<kb/>", encoding="utf-8")
+        result = run("map", "update-draft", KM_ID, "--file", str(path))
+        assert result.code == 4
+        assert result.out == (
+            "invalid: nothing was saved\n  error    line 1: root element must be rbl:kb\n"
+        )
+        assert fake.drafts == {}
+
+    def test_update_draft_json(
+        self, run: Runner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(sys, "stdin", io.StringIO("<kb/>"))
+        result = run("--json", "map", "update-draft", KM_ID, "--file", "-")
+        assert result.code == 4
+        assert result.json == VALIDATE_ERROR
+        monkeypatch.setattr(sys, "stdin", io.StringIO(RBLANG))
+        result = run("map", "update-draft", KM_ID, "--file", "-", "--json")
+        assert result.code == 0, result.err
+        assert result.json == VALIDATE_OK
+
+    def test_save_version_and_set_live(self, run: Runner, fake: FakeRainbird) -> None:
+        result = run("map", "save-version", KM_ID, "--message", "First release")
+        assert result.code == 0, result.err
+        uuid = fake.map_versions[KM_ID][0]["uuid"]
+        assert result.out == f"saved version 1 of {KM_ID} ({uuid})\n"
+        assert fake.last.json == {"message": "First release"}
+        result = run("map", "set-live", KM_ID, "1")
+        assert result.code == 0, result.err
+        assert result.out == f"version 1 of {KM_ID} is live\n"
+        assert fake.live_versions == {KM_ID: 1}
+        result = run("--json", "map", "set-live", KM_ID, "1")
+        assert result.json == {"version": 1, "uuid": uuid}
+
+    def test_save_version_of_a_draft_that_does_not_compile_exits_4(
+        self, run: Runner, fake: FakeRainbird
+    ) -> None:
+        fake.fail_next(400, VALIDATE_ERROR)
+        result = run("map", "save-version", KM_ID)
+        assert result.code == 4
+        assert result.out.startswith("invalid: nothing was saved\n")
+
+    def test_save_version_message_too_long_is_a_usage_error(
+        self, run: Runner, fake: FakeRainbird
+    ) -> None:
+        result = run("map", "save-version", KM_ID, "--message", "x" * 2001)
+        assert result.code == 2
+        assert "longer than 2000 characters" in result.err
+        assert fake.requests == []
+
+    @pytest.mark.parametrize("bad", ["0", "-2"])
+    def test_set_live_needs_a_saved_version_number(
+        self, run: Runner, fake: FakeRainbird, bad: str
+    ) -> None:
+        result = run("map", "set-live", KM_ID, bad)
+        assert result.code == 2
+        assert "1 or more" in result.err
+        assert fake.requests == []
+
+    def test_set_live_unknown_version_exits_1(self, run: Runner) -> None:
+        result = run("map", "set-live", KM_ID, "99")
+        assert result.code == 1
+        assert result.err.startswith("rainbird: HTTP 404 calling PUT ")
+        assert result.err.endswith("/live: Can't find Version\n")
+
+    @pytest.mark.parametrize(("given", "sent"), [("auto", "auto"), ("Draft", "draft"), ("0", "0")])
+    def test_map_get_version(self, run: Runner, fake: FakeRainbird, given: str, sent: str) -> None:
+        result = run("map", "get", KM_ID, "--version", given)
+        assert result.code == 0, result.err
+        assert result.out == RBLANG + "\n"
+        assert fake.last.params == {"version": sent}
+
+    def test_map_get_numbered_version(self, run: Runner, fake: FakeRainbird) -> None:
+        assert run("map", "save-version", KM_ID).code == 0
+        result = run("map", "get", KM_ID, "--version", "1")
+        assert result.code == 0, result.err
+        assert fake.last.params == {"version": "1"}
+
+    @pytest.mark.parametrize("bad", ["\u00b2", "-1", "1.5"])
+    def test_map_get_odd_versions_are_usage_errors_not_tracebacks(
+        self, run: Runner, fake: FakeRainbird, bad: str
+    ) -> None:
+        result = run("map", "get", KM_ID, "--version", bad)
+        assert result.code == 2
+        assert fake.requests == []
+
+    def test_update_draft_never_reports_success_for_an_invalid_report(
+        self, run: Runner, fake: FakeRainbird, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "map.raelog"
+        path.write_text(RBLANG, encoding="utf-8")
+        fake.fail_next(200, VALIDATE_ERROR)  # an engine that answered 200 with valid: false
+        result = run("map", "update-draft", KM_ID, "--file", str(path))
+        assert result.code == 4  # update_draft() itself raises MapCompileError for this now
+        assert result.out.startswith("invalid: nothing was saved\n")
+        assert "saved the draft" not in result.out
+
+    def test_map_get_bad_version_is_a_usage_error(self, run: Runner, fake: FakeRainbird) -> None:
+        result = run("map", "get", KM_ID, "--version", "latest")
+        assert result.code == 2
+        assert "version must be 'auto', 'draft' or a version number" in result.err
+        assert fake.requests == []
 
 
 class TestMapValidate:
@@ -2491,7 +2677,7 @@ class TestDecide:
         assert lines[2] == "certainty  75%"
         assert lines[3] == f"session    {sid}"
         assert lines[4] == f"fact_id    {RESULT_FACT_ID}"
-        assert lines[5].startswith("evidence   https://fake.rainbird.ai/evidence?id=")
+        assert lines[5].startswith("evidence   https://evidence.raelog.ai/?id=")
         assert len(lines) == 6
         assert [r.path.rsplit("/", 1)[-1] for r in fake.requests] == [KM_ID, "inject", "query"]
         assert fake.calls("/inject")[0].json == [

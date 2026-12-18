@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import inspect
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -21,6 +22,7 @@ import pytest
 
 import rainbird_ai
 from rainbird_ai import (
+    MAX_INJECT_BYTES,
     NO_RETRY,
     SKIP,
     Answer,
@@ -72,7 +74,7 @@ from rainbird_ai import (
 )
 from rainbird_ai import aio as aio_module
 from rainbird_ai.aio import AsyncRainbird, AsyncSession, async_engine_version
-from rainbird_ai.client import MAX_INJECT_BATCH, Rainbird, Session, engine_version
+from rainbird_ai.client import Rainbird, Session, engine_version
 from tests.conftest import (
     API_KEY,
     BASE_URL,
@@ -486,18 +488,26 @@ class TestInject:
             {"subject": "E", "relationship": "rel", "object": 3, "certainty": 100},
         ]
 
-    async def test_inject_batches_in_chunks_of_250_by_default(
+    async def test_inject_batches_by_body_size_by_default(
         self, session: AsyncSession, fake: FakeRainbird
     ) -> None:
-        assert MAX_INJECT_BATCH == 250
-        facts = [("Tom", "knows", f"thing-{i}") for i in range(501)]
+        facts = [("Tom", "knows", f"thing-{i}-" + "x" * 200) for i in range(1001)]
         response = await session.inject(facts)
         calls = fake.calls("inject")
-        assert [len(c.json) for c in calls] == [250, 250, 1]
+        assert len(calls) > 1
         assert all(c.path == f"/{session.id}/inject" for c in calls)
+        for call in calls:
+            body = json.dumps(call.json, ensure_ascii=False, separators=(",", ":"))
+            assert len(body.encode()) <= MAX_INJECT_BYTES
         stored = fake.sessions[session.id]["facts"]
-        assert [f["object"] for f in stored] == [f"thing-{i}" for i in range(501)]
+        assert [f["object"] for f in stored] == [f"thing-{i}-" + "x" * 200 for i in range(1001)]
         assert response.ok
+
+    async def test_inject_small_list_is_one_request(
+        self, session: AsyncSession, fake: FakeRainbird
+    ) -> None:
+        await session.inject([("Tom", "knows", f"thing-{i}") for i in range(501)])
+        assert [len(c.json) for c in fake.calls("inject")] == [501]
 
     async def test_inject_custom_batch_size_preserves_order(
         self, session: AsyncSession, fake: FakeRainbird
@@ -1424,14 +1434,23 @@ class TestEvidence:
         assert [n.fact_id for n in eager] == [n.fact_id for n in lazy]
 
     async def test_evidence_url(self, session: AsyncSession, rb: AsyncRainbird) -> None:
-        expected = f"{STUDIO_URL}/evidence?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
+        expected = f"https://evidence.raelog.ai/?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
         assert session.evidence_url(ROOT_FACT) == expected
         assert rb.evidence_url(session.id, ROOT_FACT) == expected
         assert not inspect.iscoroutinefunction(AsyncSession.evidence_url)
         assert not inspect.iscoroutinefunction(AsyncRainbird.evidence_url)
 
-    async def test_evidence_url_custom_studio(self, session: AsyncSession) -> None:
-        url = session.evidence_url(ROOT_FACT, studio_url="https://acme.rainbird.ai/")
+    async def test_evidence_url_custom_viewer(self, session: AsyncSession) -> None:
+        url = session.evidence_url(ROOT_FACT, viewer_url="https://viewer.example.com/")
+        assert url == f"https://viewer.example.com/?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
+
+    async def test_evidence_url_custom_studio_is_deprecated(
+        self, session: AsyncSession, rb: AsyncRainbird
+    ) -> None:
+        with pytest.warns(DeprecationWarning, match="Evidence Tree v1") as record:
+            url = session.evidence_url(ROOT_FACT, studio_url="https://acme.rainbird.ai/")
+            rb.evidence_url(session.id, ROOT_FACT, studio_url="https://acme.rainbird.ai/")
+        assert [w.filename for w in record] == [__file__, __file__]
         assert (
             url
             == f"https://acme.rainbird.ai/evidence?id={ROOT_FACT}&api={BASE_URL}&sid={session.id}"
@@ -1945,8 +1964,8 @@ class TestKnowledgeMaps:
         source = await rb.get_map_source(KM_ID)
         assert isinstance(source, KnowledgeMapSource)
         assert source.km_id == KM_ID
-        assert source.rblang == RBLANG
-        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in source.rblang
+        assert source.raelog == RBLANG
+        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in source.raelog
         assert [c["name"] for c in source.concepts] == ["Person", "Language"]
         assert source.relationships == [
             {"name": "speaks", "subject": "Person", "object": "Language"}
@@ -2007,8 +2026,15 @@ class TestKnowledgeMaps:
             await rb.create_map("Broken", "<kb>not rblang</kb>")
         assert info.value.message == "RBLang parse error: missing rbl:kb root"
         assert info.value.errors == ["RBLang parse error: missing rbl:kb root"]
-        assert info.value.body == {"error": "RBLang parse error: missing rbl:kb root"}
-        assert not isinstance(info.value, RainbirdAPIError)  # the HTTP status was 200
+        assert info.value.body == {
+            "kmID": "99999999-8888-7777-6666-555555555555",
+            "id": 4242,
+            "error": "RBLang parse error: missing rbl:kb root",
+        }
+        # The map is kept (HTTP 201), so the error names it.
+        assert info.value.km_id == "99999999-8888-7777-6666-555555555555"
+        assert info.value.map_id == 4242
+        assert not isinstance(info.value, RainbirdAPIError)  # the HTTP status was 2xx
         assert isinstance(info.value, RainbirdError)
         assert len(fake.calls("maps")) == 1
 
@@ -2033,7 +2059,7 @@ class TestKnowledgeMaps:
     ) -> None:
         with pytest.raises(RainbirdConfigurationError, match="name"):
             await rb.create_map("", RBLANG)
-        with pytest.raises(RainbirdConfigurationError, match="rblang"):
+        with pytest.raises(RainbirdConfigurationError, match="raelog"):
             await rb.create_map("Name", "  ")
         assert fake.requests == []
 
@@ -2176,20 +2202,20 @@ class TestReadmeAndValidation:
             await rb.add_readme(KM_ID, " ")
         assert fake.requests == []
 
-    async def test_validate_rblang(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
-        result = await rb.validate_rblang(RBLANG)
+    async def test_validate_raelog(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
+        result = await rb.validate_raelog(RBLANG)
         assert isinstance(result, ValidationResult)
         assert result.valid and len(result.warnings) == 2
         assert fake.last.path == "/validate"
         assert fake.last.headers["version"] == "v1"
-        invalid = await rb.validate_rblang("<kb/>")
+        invalid = await rb.validate_raelog("<kb/>")
         assert not invalid.valid
         assert invalid.raw == VALIDATE_ERROR
 
-    async def test_validate_rblang_413(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
+    async def test_validate_raelog_413(self, rb: AsyncRainbird, fake: FakeRainbird) -> None:
         fake.fail_next(413, {"error": "rblang is too large to validate"})
         with pytest.raises(RequestTooLargeError, match="too large to validate"):
-            await rb.validate_rblang(RBLANG)
+            await rb.validate_raelog(RBLANG)
 
 
 # --------------------------------------------------------------------------- error mapping
@@ -2522,7 +2548,7 @@ class TestSyncAsyncParity:
     def test_inject_batch_default_is_shared(self) -> None:
         sync_default = inspect.signature(Session.inject).parameters["batch_size"].default
         async_default = inspect.signature(AsyncSession.inject).parameters["batch_size"].default
-        assert sync_default == async_default == MAX_INJECT_BATCH == 250
+        assert sync_default is async_default is None  # batches are sized by bytes
 
     def test_module_exports(self) -> None:
         assert aio_module.__all__ == [
@@ -2643,7 +2669,7 @@ class TestDecideAsync:
         assert decision.session.id == decision.session_id
         assert [r.path.rsplit("/", 1)[-1] for r in fake.requests] == [KM_ID, "inject", "query"]
         assert decision.evidence_url == (
-            f"{STUDIO_URL}/evidence?id={ROOT_FACT}&api={BASE_URL}&sid={decision.session_id}"
+            f"https://evidence.raelog.ai/?id={ROOT_FACT}&api={BASE_URL}&sid={decision.session_id}"
         )
 
     @pytest.mark.parametrize(

@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import enum
 import json
+import warnings
 from decimal import Decimal
 from typing import Any
 
@@ -19,6 +20,7 @@ import pytest
 import rainbird_ai
 import rainbird_ai._http as http_mod
 from rainbird_ai import (
+    MAX_INJECT_BYTES,
     NO_RETRY,
     SKIP,
     UNSET,
@@ -171,6 +173,29 @@ class TestConstruction:
         monkeypatch.setenv("RAINBIRD_API_KEY", "env-key")
         with Rainbird() as rb:
             assert rb.config.api_key == "env-key"
+
+    def test_api_key_from_studio_env_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("STUDIO_API_KEY", "studio-key")
+        with Rainbird() as rb:
+            assert rb.config.api_key == "studio-key"
+
+    def test_rainbird_env_key_wins_over_studio_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RAINBIRD_API_KEY", "rainbird-key")
+        monkeypatch.setenv("STUDIO_API_KEY", "studio-key")
+        with Rainbird() as rb:
+            assert rb.config.api_key == "rainbird-key"
+
+    def test_blank_rainbird_env_key_falls_back_to_studio_env(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("RAINBIRD_API_KEY", "  ")
+        monkeypatch.setenv("STUDIO_API_KEY", "studio-key")
+        with Rainbird() as rb:
+            assert rb.config.api_key == "studio-key"
+
+    def test_missing_key_error_names_both_variables(self) -> None:
+        with pytest.raises(RainbirdConfigurationError, match=r"RAINBIRD_API_KEY.*STUDIO_API_KEY"):
+            Rainbird()
 
     def test_explicit_api_key_wins_over_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("RAINBIRD_API_KEY", "env-key")
@@ -519,18 +544,44 @@ class TestInject:
         session.inject(("Tom", "born on", dt.date(2000, 1, 2)))
         assert fake.last.json == [triple("Tom", "born on", "2000-01-02")]
 
-    def test_batches_of_250(self, session: Session, fake: FakeRainbird) -> None:
-        facts = [("s", "rel", i) for i in range(600)]
+    def test_lists_under_100_kb_are_one_request(self, session: Session, fake: FakeRainbird) -> None:
+        session.inject([("s", "rel", i) for i in range(600)])  # about 35 KB
+        assert [len(c.json) for c in fake.calls("/inject")] == [600]
+
+    def test_large_lists_are_split_by_body_size_in_order(
+        self, session: Session, fake: FakeRainbird
+    ) -> None:
+        facts = [(f"subject {i}", "relationship", "x" * 100) for i in range(3000)]
         session.inject(facts)
         calls = fake.calls("/inject")
-        assert [len(c.json) for c in calls] == [250, 250, 100]
-        assert calls[0].json[0] == triple("s", "rel", 0)
-        assert calls[2].json[-1] == triple("s", "rel", 599)
-        assert len(fake.sessions[session.id]["facts"]) == 600
+        assert len(calls) > 3
+        for call in calls:
+            body = json.dumps(call.json, ensure_ascii=False, separators=(",", ":"))
+            assert len(body.encode()) <= MAX_INJECT_BYTES
+        sent = [f["subject"] for c in calls for f in c.json]
+        assert sent == [f"subject {i}" for i in range(3000)]
+        assert len(fake.sessions[session.id]["facts"]) == 3000
 
-    def test_exactly_250_is_one_request(self, session: Session, fake: FakeRainbird) -> None:
-        session.inject([("s", "rel", i) for i in range(250)])
-        assert [len(c.json) for c in fake.calls("/inject")] == [250]
+    def test_batch_size_caps_the_count_too(self, session: Session, fake: FakeRainbird) -> None:
+        session.inject([("s", "rel", i) for i in range(600)], batch_size=250)
+        assert [len(c.json) for c in fake.calls("/inject")] == [250, 250, 100]
+
+    def test_a_fact_over_the_limit_is_refused_before_anything_is_sent(
+        self, session: Session, fake: FakeRainbird
+    ) -> None:
+        facts = [("a", "rel", "o"), ("big", "rel", "x" * MAX_INJECT_BYTES), ("b", "rel", 1)]
+        with pytest.raises(InvalidFactError, match="fact 1 is .* nothing was sent"):
+            session.inject(facts)
+        assert fake.calls("/inject") == []
+
+    def test_a_failed_batch_stops_the_rest(self, session: Session, fake: FakeRainbird) -> None:
+        facts = [(f"s{i}", "rel", "x" * 1000) for i in range(300)]  # about 3 batches
+        sent_before = len(fake.calls("/inject"))
+        session.inject(facts[:1])  # warm-up: one request
+        fake.fail_next(400, {"err": ["bad fact"]})
+        with pytest.raises(BadRequestError):
+            session.inject(facts)
+        assert len(fake.calls("/inject")) == sent_before + 2  # warm-up + the failed first batch
 
     def test_custom_batch_size(self, session: Session, fake: FakeRainbird) -> None:
         session.inject([("s", "rel", i) for i in range(7)], batch_size=3)
@@ -1451,22 +1502,50 @@ class TestEvidenceTree:
 class TestEvidenceUrl:
     def test_session_evidence_url_format(self, session: Session) -> None:
         assert session.evidence_url(ROOT_FACT_ID) == (
-            f"https://fake.rainbird.ai/evidence?id={ROOT_FACT_ID}&api={BASE_URL}&sid={session.id}"
+            f"https://evidence.raelog.ai/?id={ROOT_FACT_ID}&api={BASE_URL}&sid={session.id}"
         )
 
     def test_client_evidence_url_format(self, client: Rainbird) -> None:
         assert client.evidence_url("S1", "F1") == (
-            f"https://fake.rainbird.ai/evidence?id=F1&api={BASE_URL}&sid=S1"
+            f"https://evidence.raelog.ai/?id=F1&api={BASE_URL}&sid=S1"
         )
 
-    def test_custom_studio_url_trailing_slash_stripped(self, session: Session) -> None:
-        url = session.evidence_url("F1", studio_url="https://studio.example.com/")
+    def test_default_viewer_is_the_exported_constant(self, client: Rainbird) -> None:
+        assert rainbird_ai.EVIDENCE_VIEWER_URL == "https://evidence.raelog.ai"
+        assert client.evidence_url("S", "F").startswith(rainbird_ai.EVIDENCE_VIEWER_URL + "/?")
+
+    def test_custom_viewer_url_trailing_slash_stripped(self, session: Session) -> None:
+        url = session.evidence_url("F1", viewer_url="https://viewer.example.com/tree/")
+        assert url == f"https://viewer.example.com/tree/?id=F1&api={BASE_URL}&sid={session.id}"
+
+    def test_values_are_url_encoded(self, client: Rainbird) -> None:
+        url = client.evidence_url("S 1", "WA:RF:a&sid=evil#x")
+        assert url == (
+            f"https://evidence.raelog.ai/?id=WA:RF:a%26sid%3Devil%23x&api={BASE_URL}&sid=S%201"
+        )
+
+    def test_custom_studio_url_is_deprecated_and_builds_the_v1_link(
+        self, session: Session, client: Rainbird
+    ) -> None:
+        with pytest.warns(DeprecationWarning, match="Evidence Tree v1") as record:
+            url = session.evidence_url("F1", studio_url="https://studio.example.com/")
+            client.evidence_url("S1", "F1", studio_url="https://studio.example.com")
+        assert [w.filename for w in record] == [__file__, __file__]
         assert url == f"https://studio.example.com/evidence?id=F1&api={BASE_URL}&sid={session.id}"
+
+    def test_empty_studio_url_means_not_given(self, client: Rainbird) -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert client.evidence_url("S", "F", studio_url="") == client.evidence_url("S", "F")
+
+    def test_viewer_and_studio_url_together_raise(self, client: Rainbird) -> None:
+        with pytest.raises(RainbirdConfigurationError, match="not both"):
+            client.evidence_url("S", "F", viewer_url="https://v", studio_url="https://s")
 
     def test_community_host(self, make_client) -> None:
         rb = make_client(base_url=Environment.COMMUNITY)
         assert rb.evidence_url("S", "F") == (
-            "https://app.rainbird.ai/evidence?id=F&api=https://api.rainbird.ai&sid=S"
+            "https://evidence.raelog.ai/?id=F&api=https://api.rainbird.ai&sid=S"
         )
 
 
@@ -1988,8 +2067,8 @@ class TestKnowledgeMaps:
         source = client.get_map_source(KM_ID)
         assert isinstance(source, KnowledgeMapSource)
         assert source.km_id == KM_ID
-        assert source.rblang == RBLANG
-        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in source.rblang
+        assert source.raelog == RBLANG
+        assert '<rbl:kb xmlns:rbl="http://rbl.io/schema/RBLang">' in source.raelog
         assert [c["name"] for c in source.concepts] == ["Person", "Language"]
         assert source.relationships == [
             {"name": "speaks", "subject": "Person", "object": "Language"}
@@ -2069,7 +2148,7 @@ class TestKnowledgeMaps:
         fake.map_create_body = {"kmID": "abc", "id": 1}
         assert client.create_map("n", RBLANG).description is None
 
-    def test_create_map_http_200_error_body_raises(
+    def test_create_map_http_201_error_body_raises_and_names_the_kept_map(
         self, client: Rainbird, fake: FakeRainbird
     ) -> None:
         bad_rblang = '<?xml version="1.0"?><foo/>'
@@ -2077,9 +2156,18 @@ class TestKnowledgeMaps:
             client.create_map("Broken", bad_rblang)
         assert info.value.message == "RBLang parse error: missing rbl:kb root"
         assert info.value.errors == ["RBLang parse error: missing rbl:kb root"]
-        assert info.value.body == {"error": "RBLang parse error: missing rbl:kb root"}
+        assert info.value.body["error"] == "RBLang parse error: missing rbl:kb root"
+        assert info.value.km_id == "99999999-8888-7777-6666-555555555555"
+        assert info.value.map_id == 4242
         assert not isinstance(info.value, RainbirdAPIError)
         assert fake.last.path == "/maps"
+
+    def test_create_map_error_body_without_ids(self, client: Rainbird, fake: FakeRainbird) -> None:
+        fake.map_create_body = {}  # an older engine named no map: {"error": ...} only
+        with pytest.raises(KnowledgeMapError) as info:
+            client.create_map("Broken", "<foo/>")
+        assert info.value.body == {"error": "RBLang parse error: missing rbl:kb root"}
+        assert info.value.km_id is None and info.value.map_id is None
 
     def test_create_map_not_found(self, client: Rainbird, fake: FakeRainbird) -> None:
         fake.fail_next(404, {"err": ["Not found"]})
@@ -2091,8 +2179,8 @@ class TestKnowledgeMaps:
             client.create_map("", RBLANG)
         assert fake.requests == []
 
-    def test_create_map_empty_rblang_raises(self, client: Rainbird, fake: FakeRainbird) -> None:
-        with pytest.raises(RainbirdConfigurationError, match="rblang"):
+    def test_create_map_empty_raelog_raises(self, client: Rainbird, fake: FakeRainbird) -> None:
+        with pytest.raises(RainbirdConfigurationError, match="raelog"):
             client.create_map("x", "  ")
         assert fake.requests == []
 
@@ -2501,8 +2589,8 @@ class TestReadme:
 
 
 class TestValidateRBLang:
-    def test_valid_rblang(self, client: Rainbird, fake: FakeRainbird) -> None:
-        result = client.validate_rblang(RBLANG)
+    def test_valid_raelog(self, client: Rainbird, fake: FakeRainbird) -> None:
+        result = client.validate_raelog(RBLANG)
         assert isinstance(result, ValidationResult)
         assert result.valid is True
         assert result.errors == []
@@ -2520,8 +2608,8 @@ class TestValidateRBLang:
         assert fake.last.json == {"rblang": RBLANG}
         assert fake.last.headers["version"] == "v1"
 
-    def test_invalid_rblang_is_returned_not_raised(self, client: Rainbird) -> None:
-        result = client.validate_rblang("<kb/>")
+    def test_invalid_raelog_is_returned_not_raised(self, client: Rainbird) -> None:
+        result = client.validate_raelog("<kb/>")
         assert result.valid is False
         assert [(e.message, e.line) for e in result.errors] == [("root element must be rbl:kb", 1)]
         assert result.warnings == []
@@ -2530,13 +2618,13 @@ class TestValidateRBLang:
     def test_body_without_valid_is_unexpected(self, client: Rainbird, fake: FakeRainbird) -> None:
         fake.fail_next(200, {"errors": []})
         with pytest.raises(UnexpectedResponseError, match="'valid'"):
-            client.validate_rblang(RBLANG)
+            client.validate_raelog(RBLANG)
 
-    def test_empty_rblang_raises_before_any_request(
+    def test_empty_raelog_raises_before_any_request(
         self, client: Rainbird, fake: FakeRainbird
     ) -> None:
-        with pytest.raises(RainbirdConfigurationError, match="rblang"):
-            client.validate_rblang("  ")
+        with pytest.raises(RainbirdConfigurationError, match="raelog"):
+            client.validate_raelog("  ")
         assert fake.requests == []
 
     def test_host_without_the_endpoint_is_not_found(
@@ -2544,14 +2632,14 @@ class TestValidateRBLang:
     ) -> None:
         fake.fail_next(404, "404 page not found")
         with pytest.raises(NotFoundError, match="404 page not found"):
-            client.validate_rblang(RBLANG)
+            client.validate_raelog(RBLANG)
 
     def test_oversized_body_is_request_too_large_and_not_retried(
         self, client: Rainbird, fake: FakeRainbird
     ) -> None:
         fake.fail_next(413, {"error": "request body is larger than 10 MB"})
         with pytest.raises(RequestTooLargeError) as info:
-            client.validate_rblang(RBLANG)
+            client.validate_raelog(RBLANG)
         assert info.value.status_code == 413
         assert info.value.message == "request body is larger than 10 MB"
         assert len(fake.calls("/validate")) == 1
@@ -2927,7 +3015,7 @@ class TestDecide:
         assert isinstance(decision.response, ResultResponse)
         assert decision.raw is decision.response.raw
         assert decision.evidence_url == (
-            f"https://fake.rainbird.ai/evidence?id={decision.fact_id}"
+            f"https://evidence.raelog.ai/?id={decision.fact_id}"
             f"&api={BASE_URL}&sid={decision.session_id}"
         )
         assert str(decision) == "German (75%)"

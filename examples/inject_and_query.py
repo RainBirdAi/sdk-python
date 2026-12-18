@@ -46,9 +46,9 @@ def main() -> None:
     with Rainbird() as rb:
         session = rb.start()
 
-        # Batching: Rainbird recommends at most 250 facts per inject request. inject()
-        # splits longer lists into batches of batch_size (default 250) and returns the
-        # response of the last batch, so a list of 10,000 facts is still one call here.
+        # Batching: Rainbird accepts at most 100 KB per inject request. inject() splits
+        # longer lists into requests within that limit, sends them one at a time and returns
+        # the response of the last one, so a list of 10,000 facts is still one call here.
         response = session.inject(FACTS)
         print(f"injected {len(FACTS)} facts: {response.result}")  # API replies {"result": "OK"}
 
