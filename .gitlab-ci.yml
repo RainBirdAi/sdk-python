@@ -33,6 +33,8 @@ variables:
 
 default:
   image: python:3.13-slim
+  tags:
+    - rb_docker
   interruptible: true
   cache:
     key: pip
