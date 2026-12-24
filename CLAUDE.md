@@ -544,21 +544,3 @@ An older self-hosted engine answers 404 (`NotFoundError`). Test suites store cer
 Keep them (all of the above except `/analysis/file`, which is now in the spec), keep them
 labelled "undocumented / may change" in docstrings, README and CHANGELOG,
 and do not remove or reshape them because a spec search comes up empty.
-
-## Release process
-
-1. Make sure `Unreleased` in `CHANGELOG.md` lists every user-visible change.
-2. Bump `__version__` in `src/rainbird_ai/_version.py` (semver; hatchling reads it, and it also
-   feeds the `User-Agent` header and `rainbird --sdk-version`).
-3. Rename `Unreleased` to `x.y.z - YYYY-MM-DD` in `CHANGELOG.md`, add a fresh empty
-   `Unreleased` section and update the link references at the bottom.
-4. Run the full check set (pytest, ruff check, ruff format --check, mypy) and `uv build`;
-   inspect `dist/`.
-5. Commit as `Release x.y.z` (bump the README's `rainbird-ai~=` pin in the same commit), merge it
-   to `main` through a merge request, then tag the merge commit on `main` with an annotated
-   `vx.y.z` tag and push only that tag. Do not upload anything by hand: the tag pipeline in
-   `.gitlab-ci.yml` builds and tests the wheel, then waits for two manual jobs. `publish-testpypi`
-   is followed by `verify-testpypi`, and `publish-pypi` by `verify-pypi`. Both publish jobs upload
-   the `build` job's files through PyPI trusted publishing. Step-by-step instructions, the
-   one-time PyPI/GitLab setup and recovery from a failed job are in the
-   [Python SDK release process](release_process.md).
